@@ -28,7 +28,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 BIN = os.path.join(ROOT, "tools", ".bin", "mpy-cross")
 BOARD_DIR = os.path.join(ROOT, "pycubed", "NewCode")
 # Run on the desktop only; they are never copied to the board, so they may use full Python.
-DESKTOP_ONLY = {"test_fsm.py", "test_comms.py", "test_dual_mode_radio.py"}
+DESKTOP_ONLY = {"test_fsm.py", "test_comms.py", "test_dual_mode_radio.py", "test_protocol.py"}
 BASE = "https://adafruit-circuit-python.s3.amazonaws.com/bin/mpy-cross/"
 
 
