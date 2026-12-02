@@ -13,7 +13,7 @@ Example session:
     sim> until deployed          # an hour in IDLE, then both burns
     sim> until sweep 1           # one full 151-point sweep
     sim> sweep                   # the spectrum as text, and where the dip is
-    sim> cmd science lock        # ground command; heard at the next RX window
+    sim> cmd science             # ground command; heard at the next RX window
     sim> sd pull                 # now see what the FSM does
     sim> reboot                  # power cycle: same NVM
     sim> events 20               # the last 20 events (they also print during run/until; `events off` silences them)

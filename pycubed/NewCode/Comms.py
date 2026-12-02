@@ -3,7 +3,7 @@ Comms.py  —  CubeSat communications system (CircuitPython / PyCubed).
 
 Merged from Tyler's `tinygs` branch (ArcticaNova/qubesat, last commit 8acfe8b: FSK uplink,
 LoRa downlink, send_raw, sync-word fix) plus these changes for the FSM:
-  - lock bit in CMD_SET_STATE and on_state_command(code, lock)
+  - on_state_command(code) callback
   - no dedup in Comms (the FSM ignores a command for the state it is already in)
   - radio_errors counter and reconfigure()
   - frequency 437.42 MHz (team answer)
@@ -188,8 +188,6 @@ HDR_COMMAND = 0xC0  # uplink: encrypted command, one packet max
 HDR_TELEMETRY = 0xD0  # downlink: telemetry
 HDR_AMATEUR = 0xA0  # bi-directional: amateur / ham radio
 
-LOCK_BIT = 0x80  # top bit of the state byte in CMD_SET_STATE (state codes are 7-bit)
-
 CMD_SET_STATE = 0x01
 CMD_SET_CONFIG = 0x02
 CMD_SET_MODULATION = 0x03
@@ -211,21 +209,20 @@ def build_modulation_command(modulation, duration_s=60):
 
 
 # ── Ground station command builders ───────────────────────────────────────────
-def build_state_command(state_code, lock=False):
+def build_state_command(state_code):
     """
     Build an encrypted uplink packet to command the satellite to a new FSM state.
     The ground may repeat the command for reliability. Repeats are harmless: a command for
     the state the satellite is already in changes nothing, and NVM is only written when the
     state code actually changes.
 
-    lock=True  -> satellite goes to the state and the FSM's transition logic is frozen
-    lock=False -> satellite goes to the state, then the FSM transitions on its own again
+    The satellite goes to the state, then the FSM's own transitions take over again.
 
-    Wire format: [HDR_COMMAND] | AES( [0x01][lock<<7 | state][~that byte][crc8_of_first_3] )
+    Wire format: [HDR_COMMAND] | AES( [0x01][state][~state][crc8_of_first_3] )
     """
     if state_code not in _VALID_CODES:
         raise ValueError("Invalid state code: " + str(state_code))
-    arg = (state_code & 0x7F) | (LOCK_BIT if lock else 0)
+    arg = state_code & 0x7F
     body = bytes([CMD_SET_STATE, arg, (~arg) & 0xFF])
     return bytes([HDR_COMMAND]) + _encrypt(body + bytes([_crc8(body)]))
 
@@ -374,7 +371,7 @@ class CommsManager:
         comms = CommsManager(cubesat.radio1)
         comms.state_code = fsm.current_code         # sync NVM on startup
 
-        comms.on_state_command = fsm.command_state   # fn(new_state_code: int, lock: bool)
+        comms.on_state_command = fsm.command_state   # fn(new_state_code: int)
         # (or just call fsm.attach_comms(comms), which wires this and on_tx_window)
         comms.on_amateur_rx    = store_amateur        # fn(payload: bytes)
         comms.on_tx_window     = push_telem_if_due   # fn(window_num: int, cadence: int)
@@ -409,7 +406,7 @@ class CommsManager:
         self._telem_q = _RingQueue(maxsize=16)
         self._amateur_q = _RingQueue(maxsize=32)
 
-        self.on_state_command = None  # fn(new_state_code: int, lock: bool)
+        self.on_state_command = None  # fn(new_state_code: int)
         self.on_tx_window = None  # fn(window_num: int, cadence: int)
         self.on_amateur_rx = None  # fn(payload: bytes)
         self.set_modulation(default_modulation)
@@ -573,7 +570,7 @@ class CommsManager:
           Complement: plaintext[1] ^ plaintext[-2] == 0xFF
           CRC-8:      crc8(plaintext[:-1])          == plaintext[-1]
 
-        CMD_SET_STATE  layout: [0x01][lock<<7|state][~that byte][crc8]  (4 bytes)
+        CMD_SET_STATE  layout: [0x01][state][~state][crc8]  (4 bytes)
         CMD_SET_CONFIG layout: [0x02][rx][tx][cad][~rx][crc8]     (6 bytes)
         """
         plaintext = _decrypt(encrypted_payload)
@@ -593,7 +590,6 @@ class CommsManager:
 
         if cmd == CMD_SET_STATE:
             new_code = plaintext[1] & 0x7F
-            lock = bool(plaintext[1] & LOCK_BIT)
             if new_code not in _VALID_CODES:
                 print("[COMMS] Unrecognized state code:", new_code)
                 return
@@ -604,9 +600,9 @@ class CommsManager:
             self.state_code = (
                 new_code  # writes to all 3 NVM copies + checksum, only on change
             )
-            print("[COMMS] State ->", new_code, "lock" if lock else "unlock")
+            print("[COMMS] State ->", new_code)
             if self.on_state_command is not None:
-                self.on_state_command(new_code, lock)
+                self.on_state_command(new_code)
 
         elif cmd == CMD_SET_CONFIG:
             if len(plaintext) < 6:

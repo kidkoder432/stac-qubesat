@@ -77,17 +77,17 @@ One anecdotal figure: a TinyGS newsletter mentions another satellite limited to 
 | `0xD0`   | Free text, e.g. `HANDSHAKE,DEPLOY_COMPLETE,t=71` (31 B)                                                             | Once, after deploying                                                               | No                                       |
 | `0xA0`   | Amateur payload, any bytes                                                                                            | Anything received with `0xA0` over FSK is queued and re-sent: the digipeater path | n/a                                      |
 
-**Uplink packets** (FSK, 63 B max): `0xC0` + AES-128-ECB encrypted command (set state with lock bit, set comms config, set modulation); `0xA0` + payload for the digipeater. Anything else is ignored. A command is accepted only if the decrypted complement byte and CRC-8 agree. There is no sequence number, no replay protection and no acknowledgement. The AES key is still all zeros (placeholder).
+**Uplink packets** (FSK, 63 B max): `0xC0` + AES-128-ECB encrypted command (set state, set comms config, set modulation); `0xA0` + payload for the digipeater. Anything else is ignored. A command is accepted only if the decrypted complement byte and CRC-8 agree. There is no sequence number, no replay protection and no acknowledgement. The AES key is still all zeros (placeholder).
 
 **Uplink command layouts** [code, `Comms.py`]. Plaintext before AES, all sent as `0xC0` + one AES-128-ECB block (PKCS7 padded to 16 bytes, so **17 bytes on air** on the board). CRC-8 is over every plaintext byte before it (poly 0x07, init 0xFF).
 
 | Command        | Plaintext                                                                         |
 | :------------- | :-------------------------------------------------------------------------------- |
-| Set state      | `01` `[lock<<7 \| state]` `~that byte` `crc`                               |
+| Set state      | `01` `state` `~state` `crc`                                                |
 | Set config     | `02` `rx_ticks` `tx_packet_count` `telem_cadence` `~rx_ticks` `crc`   |
 | Set modulation | `03` `mode` `seconds` `~mode` `crc` (LoRa lease 1 to 255 s; FSK uses 0) |
 
-State codes: 0 STOP, 1 IDLE, 2 DEPLOY, 3 SCIENCE, 4 COMMS. Bit 7 of the state byte is the lock bit (our addition; Tyler's write-up predates it).
+State codes: 0 STOP, 1 IDLE, 2 DEPLOY, 3 SCIENCE, 4 COMMS. (The lock bit we once added was removed on Dec 2 to match Tyler's code.)
 
 **Beacon test vector** [code, checked against Tyler's example]: `build_beacon_packet(state=1, 7.4 V, 25 C, mission time 120 s)` with callsign `"STAC  "` gives, on air, `d0 53 54 41 43 20 20 01 1c e8 41 00 00 00 78 81` (16 bytes: header `d0`, callsign, state, battery 7400 mV = `1ce8`, temperature 25+40 = `41`, time `00000078`, CRC `81`). Useful for checking a `.ksy` decoder.
 
@@ -134,7 +134,7 @@ For whoever writes the protocol, so the two documents are not mixed up. All chec
 | :-------------------------------------------------------------------------------------------------- | :---------------------------------------------------------------------------------------------------------------------------- |
 | Frequency 433.0 MHz (LoRa and FSK)                                                                  | 437.42 MHz                                                                                                                    |
 | "A repeated state command is ignored"                                                               | Comms passes every copy to the FSM, which ignores a command for the state it is already in                                    |
-| State command is `01 state ~state crc`                                                            | Plus a lock bit in bit 7 of the state byte; callback is `(code, lock)`                                                      |
+| State command is `01 state ~state crc`                                                            | Same; the callback is `(code)`                                                                                              |
 | Beacon mission time is "seconds since boot"                                                         | The FSM sends seconds since the burn, 0 before it (TODO G5: which is intended?)                                               |
 | The FSM creates comms in its constructor and calls `configure_radio()`                            | `attach_comms()` wires it; radio health calls `CommsManager.reconfigure()`                                                |
 | `BurnWire.py` fires burn wire 2 on import                                                         | The ArcticaNova file does; ours does not, and the FSM now calls `setup()` first                                             |

@@ -1,8 +1,8 @@
 # FSK uplink by default, LoRa downlink for TinyGS
 
 > Merged into the FSM repo. Differences from Tyler's `tinygs` branch: the carrier is 437.42 MHz
-> (the team's current answer; the old text below said 433 MHz), `build_state_command(state, lock)`
-> carries a lock bit (bit 7 of the state byte, callback `on_state_command(code, lock)`), Comms no
+> (the team's current answer; the old text below said 433 MHz), the state callback is
+> `on_state_command(code)`, Comms no
 > longer ignores a repeated state command (the FSM does), and `CommsManager` has `radio_errors`
 > and `reconfigure()`. TinyGS station tuning must use the same frequency.
 

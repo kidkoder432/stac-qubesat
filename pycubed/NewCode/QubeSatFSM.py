@@ -16,7 +16,6 @@ import struct
 # NVM map (Q-X6). The pycubed library uses bytes 0-16, Comms.py uses 20-26. The FSM uses:
 #   19      deployed flag (magic)
 #   32-71   mission-time ring: 8 slots x 5 bytes (u32 seconds big-endian + checksum)
-#   72-74   state lock: magic, locked state, state ^ 0xC3
 #   75      "ground has been heard since deploy" flag (magic)
 # Fresh NVM may read as 0x00 or 0xFF; every record below needs a valid magic/checksum, and
 # neither all-zero nor all-0xFF passes, so fresh NVM reads as "nothing saved".
@@ -25,8 +24,6 @@ _DEPLOYED_MAGIC = 0xD5
 _NVM_CLOCK = 32
 _CLOCK_SLOTS = 8
 _CLOCK_SLOT_SIZE = 5
-_NVM_LOCK = 72
-_LOCK_MAGIC = 0xA5
 _NVM_CONTACT = 75
 _CONTACT_MAGIC = 0xC7
 _NVM_STREAK = 76  # 76-77: consecutive fast crashes (count, count ^ 0x3C)
@@ -137,32 +134,6 @@ def _save_clock(seconds, last_slot):
     return slot
 
 
-def _load_lock():
-    """The state the ground locked, or None."""
-    try:
-        if (
-            _nvm[_NVM_LOCK] == _LOCK_MAGIC
-            and _nvm[_NVM_LOCK + 2] == _nvm[_NVM_LOCK + 1] ^ 0xC3
-        ):
-            return _nvm[_NVM_LOCK + 1]
-    except Exception:
-        pass
-    return None
-
-
-def _save_lock(state):
-    """state = the locked state code, or None to clear. Magic is written last."""
-    try:
-        if state is None:
-            _nvm_put(_NVM_LOCK, 0)
-        else:
-            _nvm_put(_NVM_LOCK + 1, state)
-            _nvm_put(_NVM_LOCK + 2, state ^ 0xC3)
-            _nvm_put(_NVM_LOCK, _LOCK_MAGIC)
-    except Exception as e:
-        print("[FSM] Could not persist lock:", e)
-
-
 def _temperature_c():
     """IMU temperature in degC (the board has no CPU/battery temp sensor), or None."""
     try:
@@ -244,11 +215,6 @@ class QubeSatFSM:
     COMMS_SLOTS = 7
     SCIENCE_SLOTS = 3
 
-    # When the ground has locked a state, should a low battery / overheat still force IDLE?
-    # True  = yes (safe: protects against brownout; the lock is cleared when it happens)
-    # False = no, the lock wins no matter what
-    LOW_BATTERY_OVERRIDES_LOCK = True
-
     # initalizing some values/parts of the qubesat (still very incomplete atp)
     """
             let mission time be counted in seconds since FSM starts
@@ -295,9 +261,6 @@ class QubeSatFSM:
         # uptime of the first command heard after deploy; remembered across reboots so a
         # working antenna is not burned again after every reset
         self.last_ground_contact = 0.0 if (self.deployed and _load_contact()) else None
-        self.locked = (
-            False  # True = ground has locked the state; transition checks do nothing
-        )
         self.power = PowerLevel()
         self.temperature = (
             TemperatureCheck()
@@ -354,13 +317,6 @@ class QubeSatFSM:
         # making a dictionary to be able to call each state
         # should execute all of the actions in each state
         self.tasks = self._build_tasks_for_state(self.state)
-
-        # A ground lock survives a reboot (TODO B6): boot straight into the locked state.
-        # A locked DEPLOY is never restored: it would fire the burn wires again on every reset.
-        locked_state = _load_lock()
-        if locked_state in (StateID.IDLE, StateID.SCIENCE, StateID.COMMS):
-            self.locked = True
-            self.transition(locked_state, force=True)
 
     @property
     def mission_time(self):
@@ -572,11 +528,7 @@ class QubeSatFSM:
 
     # going to start defining the functions that are ran for each action in the tasks
 
-    def transition(self, new_state: int, force=False):
-        # force=True is for ground commands and safety overrides; everything the
-        # autonomous logic does goes through here with force=False and respects the lock.
-        if self.locked and not force:
-            return
+    def transition(self, new_state: int):
         if new_state == self.state:
             return  # already here, do nothing
         if new_state not in self._state_builders():
@@ -610,17 +562,10 @@ class QubeSatFSM:
             print("[BATTERY] Check error:", e)
 
     def _safety_idle(self):
-        """Forced IDLE for low battery / overheating. Overrides a ground lock if configured to."""
+        """Forced IDLE for low battery / overheating."""
         if self.state == StateID.IDLE:
             return
-        if self.locked:
-            if not self.LOW_BATTERY_OVERRIDES_LOCK:
-                print("[FSM] Safety wants IDLE but state is locked; staying put.")
-                return
-            print("[FSM] Safety override: clearing ground lock.")
-            self.locked = False
-            _save_lock(None)
-        self.transition(StateID.IDLE, force=True)
+        self.transition(StateID.IDLE)
 
     # ---- ground commands (called by CommsManager) ----
     def attach_comms(self, comms):
@@ -629,17 +574,16 @@ class QubeSatFSM:
         comms.on_state_command = self.command_state
         comms.on_tx_window = self._on_tx_window
 
-    def command_state(self, code, lock=False):
+    def command_state(self, code):
         """
-        Ground says: go to state `code`, and lock (True) or unlock (False) the transition logic.
-        lock=True  -> sit in this state; the transition check does nothing until unlocked
-        lock=False -> go to this state, then autonomous transitions take over again
+        Ground says: go to state `code`. The FSM's own transition check takes over again from
+        there, so a commanded state lasts only until that check wants something else.
         """
         if not StateID.is_valid(code):
             print("[FSM] Ground sent unknown state code:", code)
             return
         new_state = code
-        print(f"[FSM] Ground command: {StateID.name(new_state)}, lock={bool(lock)}")
+        print(f"[FSM] Ground command: {StateID.name(new_state)}")
         if self.deployed and self.last_ground_contact is None:
             self.last_ground_contact = self.uptime  # antenna evidently works
             _save_contact()
@@ -648,7 +592,6 @@ class QubeSatFSM:
             # running in its current state; sending any non-zero state resumes transmission.
             print("[FSM] STOP: transmission halted by Comms, FSM state unchanged.")
             return
-        self.locked = bool(lock)
         # The ground repeats a command for reliability, so a command for the state we are
         # already in must change nothing (Q-H8, Q-G5): transition() ignores it.
         if new_state == StateID.DEPLOY and self.state != StateID.DEPLOY:
@@ -656,8 +599,7 @@ class QubeSatFSM:
             # (To re-burn while already in DEPLOY, command another state first.)
             self.burn_attempts = 0
             self.burn_done = {w: False for w in self.BURN_WIRES}
-        self.transition(new_state, force=True)
-        _save_lock(new_state if (self.locked and new_state != StateID.DEPLOY) else None)
+        self.transition(new_state)
 
     def telemetry_packet(self):
         """
@@ -665,7 +607,7 @@ class QubeSatFSM:
           u8  packet type/version (0x03). A TinyGS beacon starts with the ASCII callsign
               (e.g. 'S'), so a first byte of 0x03 identifies this packet.
           u8  state code
-          u8  flags: b0 locked, b1 deployed, b2 sd, b3 burn wire, b4 payload, b5 solar, b6 radio,
+          u8  flags: b0 unused (was the ground lock), b1 deployed, b2 sd, b3 burn wire, b4 payload, b5 solar, b6 radio,
                      b7 ground heard since deploy
           u8  burn attempts
           u16 battery, centivolts
@@ -679,8 +621,7 @@ class QubeSatFSM:
         """
         eq = self.equipment_check
         flags = (
-            (self.locked << 0)
-            | (self.deployed << 1)
+            (self.deployed << 1)
             | (eq["sd_card"] << 2)
             | (eq["burn_wire"] << 3)
             | (eq["payload"] << 4)
@@ -913,8 +854,6 @@ class QubeSatFSM:
     #   DEPLOY  -> IDLE            battery low, or burn wire gave up
     #   SCIENCE <-> COMMS          follows _scheduled_state() (14 days science, then 7/3 slots)
     def _task_transition_check(self):
-        if self.locked:
-            return  # ground has locked the state
         try:
             vbatt = cubesat.battery_voltage
         except Exception as e:

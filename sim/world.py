@@ -476,10 +476,10 @@ class World:
         self.radio.tx.clear()
 
     # -- ground station ----------------------------------------------------------------
-    def ground_send(self, state, lock=False, repeat=1):
-        print(f"[SIM] ground queues: set state {self.StateID.name(state)}{' + lock' if lock else ''}")
+    def ground_send(self, state, repeat=1):
+        print(f"[SIM] ground queues: set state {self.StateID.name(state)}")
         for _ in range(repeat):
-            self.radio.rx.append(self.C.build_state_command(state, lock=lock))
+            self.radio.rx.append(self.C.build_state_command(state))
 
     # -- inspection --------------------------------------------------------------------
     def science_files(self):
@@ -502,7 +502,6 @@ class World:
         return collections.OrderedDict(
             time=fmt_time(now()),
             state=S_.name(f.state),
-            locked=f.locked,
             uptime=fmt_time(f.uptime),
             mission_time=fmt_time(f.mission_time),
             deployed=f.deployed,

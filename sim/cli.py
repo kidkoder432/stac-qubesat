@@ -22,7 +22,7 @@ until <what>          run until: deployed (burn done) | deploy (state) | science
 status                state, clocks, burns, sweeps, SD files, comms
 events [on|off|N]     events printed during run/until (state changes, burns, faults, commands, packets); N lists the last N
 log [on|off|N]        the full flight-code console: live on/off, or show the last N lines (default 30)
-cmd <state> [lock]    ground command: idle|deploy|science|comms|stop, optionally 'lock'; 'unlock' sends the state unlocked
+cmd <state>           ground command: idle|deploy|science|comms|stop (the FSM's own transitions take over again afterwards)
 battery <volts>       set the battery voltage
 temp <degC>           set the IMU temperature
 sd pull|insert        remove or insert the SD card (an inserted card is only used after `reboot`)
@@ -162,9 +162,8 @@ class Sim:
         if name not in STATES:
             out("states: stop idle deploy science comms")
             return
-        lock = len(args) > 1 and args[1].lower() == "lock"
-        w.ground_send(STATES[name], lock=lock, repeat=1)
-        out(f"ground queued: {name}{' + lock' if lock else ''} (heard at the next RX window)")
+        w.ground_send(STATES[name], repeat=1)
+        out(f"ground queued: {name} (heard at the next RX window)")
 
     def sd(self, args):
         if args[0] == "pull":

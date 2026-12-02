@@ -249,8 +249,8 @@ def step(f, cm, dt, n=1):
             f.tick(clock[0])  # the same loop body run() uses
 
 
-def cmd(radio, code, lock=False):
-    radio.rx.append(C.build_state_command(code, lock=lock))
+def cmd(radio, code):
+    radio.rx.append(C.build_state_command(code))
 
 
 # ---------------------------------------------------------------- tests
@@ -314,38 +314,24 @@ def test_low_battery_forces_idle_from_science():
     assert f.state == StateID.IDLE
 
 
-def test_ground_lock_unlock():
+
+
+def test_a_ground_state_command_does_not_hold_the_state():
+    """No lock: the FSM's own transition check undoes a commanded state it does not agree with."""
     f, cm, radio = make()
-    cmd(radio, StateID.SCIENCE, lock=True)
-    step(f, cm, 1, 2)
-    assert f.state == StateID.SCIENCE and f.locked
-    step(f, cm, 10, 400)  # transition check would have moved us; lock holds
+    step(f, cm, 10, 380)
     assert f.state == StateID.SCIENCE
-    cmd(radio, StateID.IDLE, lock=True)
+    cmd(radio, StateID.COMMS)
     step(f, cm, 1, 2)
+    assert f.state == StateID.COMMS
     step(f, cm, 10, 400)
-    assert f.state == StateID.IDLE and f.locked
-    cmd(radio, StateID.IDLE, lock=False)
-    step(f, cm, 1, 2)
-    assert not f.locked
-
-
-def test_transition_itself_respects_lock():
-    """Defense in depth: even a direct autonomous transition() call is blocked while locked."""
-    f, cm, radio = make()
-    f.locked = True
-    with contextlib.redirect_stdout(io.StringIO()):
-        f.transition(StateID.SCIENCE)
-    assert f.state == StateID.IDLE
-    with contextlib.redirect_stdout(io.StringIO()):
-        f.transition(StateID.SCIENCE, force=True)
-    assert f.state == StateID.SCIENCE
+    assert f.state == StateID.SCIENCE, "the schedule says science for the first 14 days"
 
 
 def test_comms_state_confirms_solar_and_flags_no_charge():
     """The FSM swallows hardware errors in try/except, so assert the *outcome*."""
     f, cm, radio = make()
-    cmd(radio, StateID.COMMS, lock=True)
+    cmd(radio, StateID.COMMS)
     step(f, cm, 1, 3)
     assert f.state == StateID.COMMS
     step(f, cm, 1, 5)  # solar task is immediate in COMMS
@@ -358,25 +344,10 @@ def test_comms_state_confirms_solar_and_flags_no_charge():
     assert f.equipment_check["solar_panel"] is False
 
 
-def test_locked_deploy_sends_no_handshake():
-    """While locked the transition task must have no side effects (e.g. a false handshake)."""
-    f, cm, radio = make()
-    calls = []
-    f._send_handshake = lambda: calls.append(1)
-    cmd(radio, StateID.DEPLOY, lock=True)
-    step(f, cm, 1, 3)  # burn + SD init happen; deploy is now complete
-    assert f.deployed and f.equipment_check["sd_card"]
-    step(f, cm, 10, 50)
-    assert f.state == StateID.DEPLOY and not calls
-    cmd(radio, StateID.DEPLOY, lock=False)
-    step(f, cm, 61, 2)  # dedup window passes; now unlocked
-    step(f, cm, 10, 5)
-    assert calls, "handshake is sent once the lock is released and deploy is complete"
-
 
 def test_overheat_forces_idle():
     f, cm, radio = make()
-    cmd(radio, StateID.SCIENCE, lock=True)
+    cmd(radio, StateID.SCIENCE)
     step(f, cm, 1, 2)
     cubesat.temperature = 75.0
     step(f, cm, 30, 3)
@@ -391,35 +362,27 @@ def test_command_spam_is_harmless():
     C._nvm_write_state = lambda c: (writes.append(c), real(c))
     try:
         for _ in range(5):
-            cmd(radio, StateID.SCIENCE, lock=True)
+            cmd(radio, StateID.SCIENCE)
         seen = []
         orig = f.command_state
-        cm.on_state_command = lambda c, l: (seen.append((c, l)), orig(c, l))
+        cm.on_state_command = lambda c: (seen.append(c), orig(c))
         step(f, cm, 1, 10)
     finally:
         C._nvm_write_state = real
     assert len(seen) == 5, "no dedup window any more: every copy is delivered"
-    assert f.state == StateID.SCIENCE and f.locked
+    assert f.state == StateID.SCIENCE
     assert writes == [StateID.SCIENCE], "NVM written once, not once per repeat"
 
 
 def test_deploy_command_spam_burns_once():
     f, cm, radio = make()
     for _ in range(4):
-        cmd(radio, StateID.DEPLOY, lock=True)
+        cmd(radio, StateID.DEPLOY)
     step(f, cm, 1, 10)
     assert (
         len(burns) == 2
     ), "one cycle (both wires); repeats of DEPLOY must not re-arm the burn"
 
-
-def test_safety_overrides_lock_and_clears_it():
-    f, cm, radio = make()
-    cmd(radio, StateID.SCIENCE, lock=True)
-    step(f, cm, 1, 2)
-    cubesat.battery_voltage = 5.9
-    step(f, cm, 30, 3)
-    assert f.state == StateID.IDLE and not f.locked
 
 
 def test_stop_command_halts_tx_but_not_fsm():
@@ -437,7 +400,7 @@ def test_stop_command_halts_tx_but_not_fsm():
 def test_unknown_state_code_rejected():
     f, cm, radio = make()
     with contextlib.redirect_stdout(io.StringIO()):
-        f.command_state(99, False)
+        f.command_state(99)
     assert f.state == StateID.IDLE
 
 
@@ -468,7 +431,7 @@ def test_ground_deploy_command_rearms_burn():
     f, cm, radio = make()
     f.burn_attempts = 3
     n = len(burns)
-    cmd(radio, StateID.DEPLOY, lock=True)
+    cmd(radio, StateID.DEPLOY)
     step(f, cm, 1, 3)
     assert f.state == StateID.DEPLOY and len(burns) == n + 2  # both wires
 
@@ -670,7 +633,7 @@ def _read_rows():
 
 def test_science_sweeps_all_points_and_counts_completed_sweeps():
     f, cm, radio = make()
-    cmd(radio, StateID.SCIENCE, lock=True)
+    cmd(radio, StateID.SCIENCE)
     step(f, cm, 1, 2)
     n_points = (f.SWEEP_END_MHZ - f.SWEEP_START_MHZ) // f.SWEEP_STEP_MHZ + 1
     step(f, cm, 10, n_points * 2 + 5)  # a bit over two full sweeps at 10 s per point
@@ -686,7 +649,7 @@ def test_science_sweeps_all_points_and_counts_completed_sweeps():
 def test_a_point_is_on_the_card_as_soon_as_it_is_measured():
     """Measuring and writing are one task: no sample waits in memory for a second task."""
     f, cm, radio = make()
-    cmd(radio, StateID.SCIENCE, lock=True)
+    cmd(radio, StateID.SCIENCE)
     step(f, cm, 1, 2)
     before = len(_read_rows())
     with contextlib.redirect_stdout(io.StringIO()):
@@ -698,7 +661,7 @@ def test_a_point_is_on_the_card_as_soon_as_it_is_measured():
 
 def test_every_sweep_goes_to_its_own_file_with_its_own_header():
     f, cm, radio = make()
-    cmd(radio, StateID.SCIENCE, lock=True)
+    cmd(radio, StateID.SCIENCE)
     step(f, cm, 1, 2)
     n_points = (f.SWEEP_END_MHZ - f.SWEEP_START_MHZ) // f.SWEEP_STEP_MHZ + 1
     step(f, cm, 10, n_points * 2 + 5)  # a bit over two sweeps
@@ -714,7 +677,7 @@ def test_every_sweep_goes_to_its_own_file_with_its_own_header():
 
 def test_science_file_has_header_and_mission_time_column():
     f, cm, radio = make()
-    cmd(radio, StateID.SCIENCE, lock=True)
+    cmd(radio, StateID.SCIENCE)
     step(f, cm, 1, 2)
     step(f, cm, 10, 5)
     with open(_science_files()[-1]) as fh:
@@ -737,7 +700,7 @@ def test_science_records_after_a_reboot_without_passing_through_deploy():
 
 def test_payload_failure_is_recorded_counted_and_does_not_stop_the_sweep():
     f, cm, radio = make()
-    cmd(radio, StateID.SCIENCE, lock=True)
+    cmd(radio, StateID.SCIENCE)
     step(f, cm, 1, 2)
     payload_mode["fail"] = True
     step(f, cm, 10, 6)
@@ -753,7 +716,7 @@ def test_payload_failure_is_recorded_counted_and_does_not_stop_the_sweep():
 
 def test_telemetry_reports_sweep_progress_and_ground_contact():
     f, cm, radio = make()
-    cmd(radio, StateID.SCIENCE, lock=True)
+    cmd(radio, StateID.SCIENCE)
     step(f, cm, 1, 2)
     step(f, cm, 10, 12)
     pkt = f.telemetry_packet()
@@ -761,60 +724,9 @@ def test_telemetry_reports_sweep_progress_and_ground_contact():
     assert sweeps == 0 and point == f.current_sweep_freq - 2800 and point >= 10
 
 
-def test_lock_survives_reboot():
-    f, cm, radio = make()
-    cmd(radio, StateID.COMMS, lock=True)
-    step(f, cm, 1, 2)
-    clock[0] = 0.0
-    f2 = _reboot()
-    assert f2.locked and f2.state == StateID.COMMS
-    step(f2, None, 10, 400)
-    assert f2.state == StateID.COMMS, "the restored lock holds"
 
 
-def test_unlock_and_safety_override_clear_the_saved_lock():
-    f, cm, radio = make()
-    cmd(radio, StateID.SCIENCE, lock=True)
-    step(f, cm, 1, 2)
-    cmd(radio, StateID.SCIENCE, lock=False)
-    step(f, cm, 1, 2)
-    assert not _reboot().locked
-    cmd(radio, StateID.SCIENCE, lock=True)
-    step(f, cm, 1, 2)
-    cubesat.battery_voltage = 5.9
-    step(f, cm, 30, 3)
-    assert f.state == StateID.IDLE
-    cubesat.battery_voltage = 8.2
-    assert not _reboot().locked
 
-
-def test_locked_deploy_is_not_restored():
-    f, cm, radio = make()
-    cmd(radio, StateID.DEPLOY, lock=True)
-    step(f, cm, 1, 3)
-    assert f.locked and f.state == StateID.DEPLOY
-    n = len(burns)
-    clock[0] = 0.0
-    f2 = _reboot()
-    assert not f2.locked and f2.state == StateID.IDLE
-    step(f2, None, 10, 5)
-    assert len(burns) == n, "a reboot must not burn again because DEPLOY was locked"
-
-
-def test_a_deploy_lock_record_in_nvm_is_ignored_on_boot():
-    """Even if a DEPLOY lock somehow reaches NVM, boot must not restore it (it would burn again)."""
-    reset_world()
-    Q._save_lock(StateID.DEPLOY)
-    f = _reboot()
-    assert not f.locked and f.state == StateID.IDLE
-
-
-def test_torn_lock_record_is_ignored():
-    f, cm, radio = make()
-    cmd(radio, StateID.SCIENCE, lock=True)
-    step(f, cm, 1, 2)
-    Q._nvm[Q._NVM_LOCK + 2] ^= 0xFF
-    assert not _reboot().locked
 
 
 class _CountingNVM(bytearray):
@@ -830,13 +742,13 @@ def test_repeated_commands_do_not_rewrite_nvm():
     real = Q._nvm
     Q._nvm = _CountingNVM(real)
     try:
-        cmd(radio, StateID.SCIENCE, lock=True)
+        cmd(radio, StateID.SCIENCE)
         step(f, cm, 1, 2)
         before = _CountingNVM.writes
         with contextlib.redirect_stdout(io.StringIO()):
             for _ in range(10):
-                f.command_state(StateID.SCIENCE, True)
-        assert _CountingNVM.writes == before, "same lock again: no NVM writes"
+                f.command_state(StateID.SCIENCE)
+        assert _CountingNVM.writes == before, "same command again: no NVM writes"
     finally:
         Q._nvm = real
 

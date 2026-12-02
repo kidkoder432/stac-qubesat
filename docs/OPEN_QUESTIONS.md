@@ -46,11 +46,11 @@ Named in the spec for Q-G2 (ground-station software). The other items are sugges
 | Q-G5 / P29 | **Replay protection** for uplink commands (none today; AES-ECB, no counter). The answer only covers the repeated-code scheme. | Partly answered | FSM spec 7.1; COMMS_SPEC P29 |
 | Q-C3 | Generate the **AES key** (with Chandrark; see above). | Not made yet | FSM spec 7.0 |
 | (new) | **Ground station is still on 433.0 MHz** (`pluto_uplink.py` `FREQ_HZ`, `fsk.py`, README); the team's answer is 437.42 MHz, which our Comms uses. The uplink would miss the satellite as it stands. Its README also says transmitting on 433 MHz needs a licensed amateur operator. | Found Nov 18 | `groundstation/` in `og-qubesat` |
-| (new) | **The ground command builder has no lock bit.** `build_state_command(state)` can only send an unlocked state (bit 7 = 0), and `pluto_uplink.py state` has no `--lock`. The satellite already supports lock. | Found Nov 18 | `groundstation/commands.py` |
-| G4 | Review of the **changes to his `Comms.py`**: dedup removed, lock bit, two-argument callback, `radio_errors` and `reconfigure()`, 437.42 MHz. He has been told he can open PRs on the team repo for changes he wants, but TODO G4 (telling him about ours) is still unchecked. | Not sent yet | TODO G4, E1 |
+| (new) | ~~The ground command builder has no lock bit.~~ **Resolved Dec 2:** the lock was removed from the satellite instead, so Tyler's builder already matches. | Closed | `groundstation/commands.py` |
+| G4 | Review of the **changes to his `Comms.py`**: dedup removed, `radio_errors` and `reconfigure()`, 437.42 MHz. He has been told he can open PRs on the team repo for changes he wants, but TODO G4 (telling him about ours) is still unchecked. | Not sent yet | TODO G4, E1 |
 | G5 / F1 | Should **fresh or corrupt NVM mean STOP** (silent radio)? Is the beacon's **mission time since boot** (his doc) or **since the burn** (the FSM)? | Not asked yet | TODO G5, F1 |
 | G6 | **Over-the-air test**: both directions, early and timed FSK return, TinyGS decoding of a beacon, with the burn wires disconnected. | Not done | TODO G6 |
-| G7 | The **ground side must use `Comms.send_raw()`** and `build_state_command(state, lock)`. | For the ground software | TODO G7 |
+| G7 | The **ground side must use `Comms.send_raw()`** and `build_state_command(state)`. | For the ground software | TODO G7 |
 | TinyGS | The **TinyGS submission**: a `.ksy` decoder per packet type, the validated test reception from `STAC1`, photos and descriptions, sent by email to missioncontrol@tinygs.com. `tinygs_decoder.py` still says to use a Telegram bot. Also: does the T3 433 MHz board receive at 437.42 MHz? | Not started | TINYGS doc sections 2 and 8 |
 | P1a | header values | Open (details in the comms spec) | COMMS_SPEC |
 | P1b | does every packet get a type byte | Open (details in the comms spec) | COMMS_SPEC |
@@ -100,7 +100,7 @@ The `Q-P3` to `Q-X7` rows are listed in the spec under "FSM decisions (Prajwal)"
 
 | ID | Question | Status | Where |
 | :-- | :-- | :-- | :-- |
-| Q-P3 | Should a **low battery override a ground lock** on the state? (The code already clears the lock for safety; the question has no recorded answer.) | Awaiting his decision | FSM spec 7.3 |
+| Q-P3 | ~~Should a low battery override a ground lock?~~ Moot: the lock was removed on Dec 2. | Closed | FSM spec 7.3 |
 | Q-S5 | What happens when the **payload does not answer**? (The code records an `ERR` row and counts errors.) | Awaiting his decision | FSM spec 7.3 |
 | Q-X1 | How the FSM **starts on the board**: which file runs at boot, and what else belongs in `main.py` / `code.py`. Only the bench entry point exists. | Unsure | FSM spec 7.3 |
 | Q-X3 | Which code is the **source of truth**, `pycubed/NewCode` or the board? (Chandrark said to trust GitHub over the drive.) | Not recorded | FSM spec 7.3 |

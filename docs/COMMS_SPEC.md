@@ -82,7 +82,7 @@ So in the messages below, `0xA0`, `0xAA`, `0xAB`, `0xB0`, `0xBB` and the rest ar
 | TinyGS beacon | 15 bytes (16 with the `0xD0` header) | callsign (6 ASCII, space padded), state (1), battery mV (u16, 0 = unknown), temperature (u8, °C + 40, `0xFF` = unknown), mission time (u32, seconds), CRC-8 over the first 14 bytes |
 | FSM status v3 | 18 bytes (19 with the header), no CRC of its own | type `0x03`, state, flags, burn attempts, battery centivolts (u16), IMU temperature (i16, centi-°C), mission time (u32, seconds since the burn, 0 before it), crash count, sweeps completed (u16), next sweep point, payload error count, caught task exceptions |
 
-Status flags: bit 0 locked, 1 deployed, 2 SD, 3 burn wire, 4 payload, 5 solar, 6 radio, 7 ground heard.
+Status flags: bit 0 unused (was the ground lock), 1 deployed, 2 SD, 3 burn wire, 4 payload, 5 solar, 6 radio, 7 ground heard.
 
 Beacon test vector (callsign `"STAC  "`, state 1, 7.4 V, 25 °C, 120 s): `d0 53 54 41 43 20 20 01 1c e8 41 00 00 00 78 81`.
 
@@ -110,9 +110,9 @@ The ground station replies `[<header> 0xBB <num_packets_received (1)> <footer>]`
 
 ## 6. Message 4: state transitions
 
-**[proposal]** The ground sends `[<header> 0xBC <state_id (1)> <lock (1)> <footer>]`. The satellite replies `[<header> 0xAD A C K]`.
+**[proposal]** The ground sends `[<header> 0xBC <state_id (1)> <footer>]`. The satellite replies `[<header> 0xAD A C K]`.
 
-**Existing behaviour [code]:** `CMD_SET_STATE` (`0x01`) inside the encrypted `0xC0` carries the state and the lock in one byte (bit 7 = lock), with the complement byte and CRC-8. The satellite already acts on it; there is no reply. A command for the state the satellite is already in changes nothing (the lock bit is still applied).
+**Existing behaviour [code]:** `CMD_SET_STATE` (`0x01`) inside the encrypted `0xC0` carries the state, with the complement byte and CRC-8. The satellite already acts on it; there is no reply. A command for the state the satellite is already in changes nothing.
 
 - **Open questions for this section: P23 to P25.** They are in section 9, sorted by who answers them.
 
@@ -170,8 +170,8 @@ The FSM spec (Q-G2) puts the ground-station software under Tyler, who also owns 
 - **OPEN P20: retries.** After a failed ack the data is "sent again next window". Maximum retries? What happens when the next sweep finishes while an older one is still unacknowledged (backlog length, and which is dropped when storage runs out)? *[section 5; needs input from: Tyler]*
 - **OPEN P21: what does an acknowledgement let the satellite do?** Mark the sweep as delivered (so it is not sent again), or also delete it? The existing decision (TODO B3) is: never delete unless the card is nearly full. If "delivered" is remembered, where (NVM, filename)? A reboot would otherwise resend everything. *[section 5]*
 - **OPEN P22: when does a sweep become eligible?** Is only a **complete** sweep (151 points) sent? And what about a sweep cut short by a reboot? *[section 5]*
-- **OPEN P24: what does the ACK contain?** Just the word, or the state and lock actually applied (so the ground can tell what happened if the command was rejected, for example a safety override to IDLE)? Is it sent immediately or in the next TX window? *[section 6; needs input from: Tyler]*
-- **OPEN P25: what if the command is invalid or ignored** (an unknown state code, a locked DEPLOY, low battery)? Is there a negative reply? *[section 6; needs input from: Tyler]*
+- **OPEN P24: what does the ACK contain?** Just the word, or the state actually applied (so the ground can tell what happened if the command was rejected, for example a safety override to IDLE)? Is it sent immediately or in the next TX window? *[section 6; needs input from: Tyler]*
+- **OPEN P25: what if the command is invalid or ignored** (an unknown state code, low battery)? Is there a negative reply? *[section 6; needs input from: Tyler]*
 - **OPEN P26: unknown or invalid packets**: still silently ignored (as now), or counted and reported in telemetry? *[section 7; needs input from: Tyler]*
 
 ### Chandrark (team lead: licence) (1)

@@ -1,8 +1,7 @@
 """
 Desktop tests for Comms.py. The first group is Tyler's (tinygs branch of ArcticaNova/qubesat,
-unit_tests/test_newcode_comms.py), adapted to the merged Comms: the state callback now gets
-(code, lock). The second group covers what the merge added: the lock bit, no dedup in Comms,
-the radio error counter and the 437.42 MHz carrier.
+unit_tests/test_newcode_comms.py), adapted to the merged Comms. The second group covers what
+the merge added: no dedup in Comms, the radio error counter and the 437.42 MHz carrier.
 
 Run from this directory:   python3 test_comms.py
 """
@@ -144,11 +143,11 @@ class TestNewCodeComms(unittest.TestCase):
     def test_ground_state_command_round_trip(self):
         ground = FakeRadio()
         received = []
-        self.comms.on_state_command = lambda code, lock: received.append((code, lock))
+        self.comms.on_state_command = lambda code: received.append(code)
         Comms.send_raw(ground, Comms.build_state_command(Comms.STATE_COMMS))
         self.radio.inbox.append(ground.air[-1])
         self.assertTrue(self.comms._rx_tick())
-        self.assertEqual(received, [(Comms.STATE_COMMS, False)])
+        self.assertEqual(received, [Comms.STATE_COMMS])
         self.assertEqual(self.comms.state_code, Comms.STATE_COMMS)
 
     def test_send_raw_pads_short_packets(self):
@@ -185,7 +184,7 @@ class TestNewCodeComms(unittest.TestCase):
 
 
 class TestMergedChanges(unittest.TestCase):
-    """Lock bit, no dedup, radio_errors, frequency. (reconfigure() is tested in test_dual_mode_radio.py.)"""
+    """No dedup, radio_errors, frequency. (reconfigure() is tested in test_dual_mode_radio.py.)"""
 
     def setUp(self):
         _fake_pycubed.cubesat.radio1 = FakeRadio()
@@ -193,7 +192,7 @@ class TestMergedChanges(unittest.TestCase):
         self.comms = Comms.CommsManager(self.radio, default_modulation=Comms.LORA)
         self.comms.state_code = Comms.STATE_IDLE
         self.got = []
-        self.comms.on_state_command = lambda code, lock: self.got.append((code, lock))
+        self.comms.on_state_command = lambda code: self.got.append(code)
 
     def send_command(self, packet):
         ground = FakeRadio()
@@ -205,21 +204,11 @@ class TestMergedChanges(unittest.TestCase):
         self.assertAlmostEqual(Comms.FREQ_MHZ, 437.42)
         self.assertAlmostEqual(self.radio.frequency_mhz, 437.42)
 
-    def test_lock_bit_is_bit_7_of_the_state_byte_and_defaults_to_off(self):
+    def test_state_byte_is_the_plain_state_code(self):
         plain = Comms._decrypt(Comms.build_state_command(Comms.STATE_SCIENCE)[1:])
-        locked = Comms._decrypt(
-            Comms.build_state_command(Comms.STATE_SCIENCE, lock=True)[1:]
-        )
+        self.assertEqual(plain[0], Comms.CMD_SET_STATE)
         self.assertEqual(plain[1], Comms.STATE_SCIENCE)
-        self.assertEqual(locked[1], Comms.STATE_SCIENCE | 0x80)
-        self.assertEqual((locked[1] ^ locked[-2]), 0xFF)  # complement check still holds
-
-    def test_lock_reaches_the_fsm_callback_but_not_the_stored_state_code(self):
-        self.send_command(Comms.build_state_command(Comms.STATE_SCIENCE, lock=True))
-        self.assertEqual(self.got, [(Comms.STATE_SCIENCE, True)])
-        self.assertEqual(self.comms.state_code, Comms.STATE_SCIENCE)  # 7-bit code only
-        self.send_command(Comms.build_state_command(Comms.STATE_SCIENCE, lock=False))
-        self.assertEqual(self.got[-1], (Comms.STATE_SCIENCE, False))
+        self.assertEqual((plain[1] ^ plain[-2]), 0xFF)  # complement check
 
     def test_every_repeat_reaches_the_fsm_and_nvm_is_written_once(self):
         writes = []
@@ -236,11 +225,11 @@ class TestMergedChanges(unittest.TestCase):
     def test_a_command_equal_to_the_stored_code_is_still_delivered(self):
         """Stored code is IDLE (the last ground command). The FSM may have moved on since."""
         self.send_command(Comms.build_state_command(Comms.STATE_IDLE))
-        self.assertEqual(self.got, [(Comms.STATE_IDLE, False)])
+        self.assertEqual(self.got, [Comms.STATE_IDLE])
 
     def test_stop_command_and_unknown_code(self):
         self.send_command(Comms.build_state_command(Comms.STATE_STOP))
-        self.assertEqual(self.got, [(Comms.STATE_STOP, False)])
+        self.assertEqual(self.got, [Comms.STATE_STOP])
         self.assertEqual(self.comms.state_code, Comms.STATE_STOP)
         body = bytes([Comms.CMD_SET_STATE, 99, (~99) & 0xFF])
         self.send_command(

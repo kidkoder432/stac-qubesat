@@ -56,13 +56,16 @@ def test_a_full_sweep_is_151_rows_and_shows_the_dip():
     assert abs(freq - 2863) <= 4 or abs(freq - 2877) <= 4
 
 
-def test_ground_lock_holds_the_state():
+def test_a_ground_state_command_does_not_hold_the_state():
+    """Without a lock, a commanded COMMS during the first 14 days (science) is undone by the
+    FSM's own transition check."""
     w = fresh()
-    w.ground_send(w.StateID.SCIENCE, lock=True)
-    w.advance(60)
-    assert w.fsm.state == w.StateID.SCIENCE and w.fsm.locked
-    w.advance(3 * 3600)
-    assert w.fsm.state == w.StateID.SCIENCE, "autonomous transitions are off while locked"
+    w.advance(3 * 3600, stop=lambda: w.fsm.deployed)
+    w.advance(120)
+    assert w.fsm.state == w.StateID.SCIENCE
+    w.ground_send(w.StateID.COMMS)
+    w.advance(30 * 60)
+    assert w.fsm.state == w.StateID.SCIENCE
 
 
 def test_after_14_days_the_schedule_starts_giving_comms_slots():
