@@ -13,10 +13,7 @@ Edit the switches below; nothing else needs to change.
 
 import Comms
 import QubeSatFSM as fsm_module
-from pycubed import (
-    cubesat,
-)  # noqa: F401  (same hardware object everywhere, see hardware.py)
-
+from pycubed import cubesat
 # ---- bench switches -----------------------------------------------------------------------
 # False = the burn wire is only printed, nothing is energised. Leave False until Q-D1 is answered.
 BURN_REALLY = False
