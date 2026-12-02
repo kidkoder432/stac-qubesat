@@ -29,8 +29,10 @@ void printMenu() {
   Serial.println("  mw test                  - Test synthesizer SPI      (shortcut: '5')");
   Serial.println("  mw freq <MHz>            - Set arbitrary VCO freq (25-3000 MHz)");
   Serial.println("  mw point <MHz>           - Measure ODMR point contrast (Cmd '4', 2800-2950)");
-  Serial.println("  mw sweep                 - Full 151-pt, 10-cycle, 100-sample sweep (~5 h) (shortcut: 'w')");
+  Serial.println("  mw sweep                 - Full 151-pt sweep, 1 cycle, 1 sample (~10 s) (shortcut: 'w')");
   Serial.println("  mw sweep <cyc> <smp> <step> - Custom sweep, e.g. 'mw sweep 2 5 5'");
+  Serial.println("  mw lock [R]              - Print PLL lock detect at R=1 and at R (default 64); debug for 'mw fine'");
+  Serial.println("  mw fine [R]              - Fine sweep: every step in a 4 Hz window at 2.87 GHz, 1 sample each (R=64: 0.0466 Hz)");
   Serial.println("  mw quick                 - Quick sweep: 2 cycles, 5 samples, 5 MHz (~1 min) (shortcut: 'q')");
   Serial.println("                             Any key cancels a sweep. Results print as DATA,cycle,freq_mhz,contrast");
   Serial.println("\n[COMMUNICATION]");
@@ -320,11 +322,17 @@ void processDeveloperCommand(String cmdLine) {
         }
       }
     }
+    else if (arg1Lower == "lock") {
+      testMicrowaveLock(arg2.length() ? arg2.toInt() : 64);
+    }
+    else if (arg1Lower == "fine") {
+      runMicrowaveFineSweep(arg2.length() ? arg2.toInt() : 30);
+    }
     else if (arg1Lower == "quick") {
       runMicrowaveQuickSweep();
     }
     else {
-      Serial.println("Usage: mw <test | freq <MHz> | point <MHz> | sweep [<cyc> <smp> <step>] | quick>");
+      Serial.println("Usage: mw <test | freq <MHz> | point <MHz> | sweep [<cyc> <smp> <step>] | quick | fine [R] | lock [R]>");
     }
   }
   // ---------------- I2C / UART COMMUNICATION ----------------
