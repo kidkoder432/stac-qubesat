@@ -35,6 +35,9 @@ factory               blank NVM and an empty SD card, then boot (a never-flown b
 files                 list the science files and their row counts
 sweep [file]          show a science file as a plot in text, and where the dip is
 beacons [N]           last N decoded beacons the ground heard
+station <percent>     add a ground station that hears that percent of the science packets (e.g. station 30)
+ground                what the ground has assembled so far (per sweep: points held, complete or not)
+delivered             the ground names the complete sweeps it holds (up to 8) so the satellite stops repeating them
 dt <seconds>          change the loop step
 quit
 """
@@ -125,6 +128,13 @@ class Sim:
                 for t, info in w.beacons[-n:]:
                     out(f"  [{W.fmt_time(t)}] {info}")
                 out(f"  ({len(w.beacons)} beacons total, {len(w.other_tx)} other packets)")
+            elif cmd == "station":
+                st = w.ground.add_station(float(args[0]) / 100.0)
+                out(f"added {st.name}: hears {float(args[0]):.0f}% of the science packets")
+            elif cmd == "ground":
+                self.show_ground()
+            elif cmd == "delivered":
+                w.ground_delivered()
             elif cmd == "dt":
                 w.dt = float(args[0]); out("dt", w.dt)
             else:
@@ -164,6 +174,21 @@ class Sim:
             return
         w.ground_send(STATES[name], repeat=1)
         out(f"ground queued: {name} (heard at the next RX window)")
+
+    def show_ground(self):
+        w = self.w
+        g = w.ground
+        if not g.stations:
+            out("no ground stations yet: `station 30` adds one that hears 30% of the packets")
+            return
+        for st in g.stations:
+            out(f"  {st.name}: heard {st.heard}, missed {st.missed} ({100 * st.heard / max(1, st.heard + st.missed):.0f}% heard)")
+        out(f"  {w.chunks_sent} science packets sent so far")
+        rows = g.summary()
+        for key, held, n, complete in rows:
+            bar = "#" * (held * 30 // max(1, n))
+            out(f"  sweep (boot {key[0]}, t0 {key[1]:>6}): {held:>3}/{n} {bar:<30} {'COMPLETE' if complete else ''}")
+        out(f"  {sum(1 for r in rows if r[3])} of {len(rows)} sweeps complete on the ground")
 
     def sd(self, args):
         if args[0] == "pull":

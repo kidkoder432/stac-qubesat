@@ -1,6 +1,7 @@
 import os
 import time
 
+import protocol
 from BurnWire import BurnWire
 from PayloadUART import PayloadUART
 from PowerLevel import PowerLevel
@@ -85,6 +86,14 @@ def _save_streak(n):
         _nvm_put(_NVM_STREAK + 1, n ^ 0x3C)
     except Exception as e:
         print("[FSM] Could not persist crash streak:", e)
+
+
+def _boot_count():
+    """The board library's boot counter (8 bits, in NVM), or 0 if it can't be read."""
+    try:
+        return int(cubesat.c_boot) & 0xFF
+    except Exception:
+        return 0
 
 
 def _sd_free_bytes(directory):
@@ -199,11 +208,20 @@ class QubeSatFSM:
     SWEEP_START_MHZ = 2800
     SWEEP_END_MHZ = 2950
     SWEEP_STEP_MHZ = 1
-    SCIENCE_FILE_HEADER = "mission_s,sweep,freq_mhz,contrast,photodiode_a"
+    SCIENCE_FILE_HEADER = "mission_s,sweep,freq_mhz,contrast,photodiode_a,boot"
     # Never delete science data unless the card is nearly full (TODO B3); then the oldest file
     # goes first, so the newest sweeps are the ones left to downlink.
     SD_MIN_FREE_BYTES = 256 * 1024
     SWEEPS_PER_FILE = 1  # a new science file every this many sweeps (1 = one file per sweep)
+
+    # Science downlink (see protocol.py): a "carousel". Every TX window queues a few chunks of the newest
+    # finished sweeps that the ground has not said it has, round-robin, forever. Nothing waits for a reply.
+    CAROUSEL_SWEEPS = 6  # how many of the newest undelivered sweeps take turns (fewer = each repeats more often, older ones starve)
+    CAROUSEL_PACKETS_PER_WINDOW = 4  # chunks queued per TX window
+    CAROUSEL_REFRESH_S = 600  # rescan the SD card at least this often (and whenever a sweep finishes)
+    CAROUSEL_DELIVERED_KEPT = 24  # delivered sweeps remembered (RAM is small; older ones fall out of the scan anyway)
+    CAROUSEL_FILES_SCANNED = 32  # newest files (by name) looked at per scan; each costs one short read
+    SCIENCE_DIR = "/sd/data"  # where cubesat.new_file("/data/mission") puts the files
 
     # Science / comms split (Q-S6, TODO B1). Measured in mission time (seconds since the burn):
     #   first SCIENCE_ONLY_S: 100% SCIENCE (the IARU agreement)
@@ -313,6 +331,16 @@ class QubeSatFSM:
         )
 
         self.comms = None
+
+        # carousel state (RAM only: after a reboot everything stored is offered again until the
+        # ground says again what it has)
+        self.boot_count = _boot_count()  # with the mission time it names a sweep (see protocol.py)
+        self._delivered = []  # [(boot, t0)] sweeps the ground said it holds complete, oldest first
+        self._delivered_gen = 0  # changes whenever _delivered does
+        self._car_pos = 0  # position in the round-robin
+        self._car_sweeps = []  # [(t0, path)] newest first
+        self._car_key = None
+        self._car_at = None
 
         # making a dictionary to be able to call each state
         # should execute all of the actions in each state
@@ -572,7 +600,14 @@ class QubeSatFSM:
         """Wire a CommsManager to the FSM: state commands in, telemetry out."""
         self.comms = comms
         comms.on_state_command = self.command_state
+        comms.on_command = self._on_comms_command  # used once Comms calls it for non-state commands
         comms.on_tx_window = self._on_tx_window
+
+    def _note_ground_contact(self):
+        """A verified command arrived: the antenna evidently works."""
+        if self.deployed and self.last_ground_contact is None:
+            self.last_ground_contact = self.uptime
+            _save_contact()
 
     def command_state(self, code):
         """
@@ -584,9 +619,7 @@ class QubeSatFSM:
             return
         new_state = code
         print(f"[FSM] Ground command: {StateID.name(new_state)}")
-        if self.deployed and self.last_ground_contact is None:
-            self.last_ground_contact = self.uptime  # antenna evidently works
-            _save_contact()
+        self._note_ground_contact()
         if new_state == StateID.STOP:
             # Comms has already stopped transmitting (it keeps listening). The FSM keeps
             # running in its current state; sending any non-zero state resumes transmission.
@@ -657,6 +690,156 @@ class QubeSatFSM:
         """CommsManager calls this at the start of each TX window."""
         if self.comms and window_num % max(1, cadence) == 0:
             self.comms.push_telemetry(self.telemetry_packet())
+        self._push_carousel()
+
+    # ---- science downlink carousel ----
+    def _sweep_points(self):
+        return (self.SWEEP_END_MHZ - self.SWEEP_START_MHZ) // self.SWEEP_STEP_MHZ + 1
+
+    def _science_dir(self):
+        if self.log_file:
+            return self.log_file.rpartition("/")[0]
+        return self.SCIENCE_DIR
+
+    @staticmethod
+    def _file_info(path, count_rows=True):
+        """
+        (boot, mission time of the first data row as int seconds, number of data rows) of a science file.
+        With count_rows False it stops after the first data row (rows is then 1): enough to name a sweep.
+        """
+        boot = 0
+        t0 = None
+        rows = 0
+        with open(path) as f:
+            f.readline()  # header
+            for line in f:
+                if not line.strip():
+                    continue
+                if t0 is None:
+                    parts = line.split(",")
+                    t0 = int(float(parts[0]))
+                    boot = int(parts[5]) if len(parts) > 5 else 0  # older files have no boot column
+                rows += 1
+                if not count_rows:
+                    break
+        return boot, t0, rows
+
+    def _scan_sweeps(self):
+        """
+        The newest CAROUSEL_SWEEPS finished sweeps the ground has not said it holds, newest first, as
+        [((boot, t0), path)]. The sweep being measured right now is left out until it is complete. A file
+        left incomplete by a reboot is offered as it is (missing points go out as NaN).
+        """
+        directory = self._science_dir()
+        try:
+            names = sorted(n for n in os.listdir(directory) if n.startswith("mission"))
+        except Exception as e:
+            print("[CAROUSEL] Could not list", directory, repr(e))
+            return []
+        found = []
+        n_points = self._sweep_points()
+        for name in names[-self.CAROUSEL_FILES_SCANNED :]:
+            path = directory + "/" + name
+            is_current = path == self.log_file
+            try:
+                boot, t0, rows = self._file_info(path, count_rows=is_current)  # only the current file's length matters
+            except Exception as e:
+                print("[CAROUSEL] Could not read", name, repr(e))
+                continue
+            if t0 is None:
+                continue
+            if is_current and rows < n_points:
+                continue  # still being measured
+            if (boot, t0) in self._delivered:
+                continue
+            found.append(((boot, t0), path))
+        found.reverse()  # file names count up, so the newest is last
+        return found[: self.CAROUSEL_SWEEPS]
+
+    def _carousel_sweeps(self):
+        key = (self.sweeps_completed, self._delivered_gen, self.log_file)
+        if (
+            self._car_at is None
+            or key != self._car_key
+            or self.uptime - self._car_at >= self.CAROUSEL_REFRESH_S
+        ):
+            self._car_sweeps = self._scan_sweeps()
+            self._car_key = key
+            self._car_at = self.uptime
+        return self._car_sweeps
+
+    def _carousel_packet(self):
+        """The chunk at the current round-robin position, built from the SD file; None if nothing to send."""
+        sweeps = self._carousel_sweeps()
+        if not sweeps:
+            return None
+        n_points = self._sweep_points()
+        per_sweep = protocol.n_chunks_for(n_points)
+        which, chunk = divmod(self._car_pos % (per_sweep * len(sweeps)), per_sweep)
+        (boot, t0), path = sweeps[which]
+        first = chunk * protocol.POINTS_PER_CHUNK
+        count = min(protocol.POINTS_PER_CHUNK, n_points - first)
+        nan = float("nan")
+        contrast = [nan] * count
+        pd = [nan] * count
+        with open(path) as f:
+            f.readline()  # header
+            for line in f:
+                parts = line.split(",")
+                try:
+                    idx = (int(parts[2]) - self.SWEEP_START_MHZ) // self.SWEEP_STEP_MHZ
+                    if first <= idx < first + count:
+                        c = parts[3].strip()
+                        d = parts[4].strip()
+                        contrast[idx - first] = nan if c == "ERR" else float(c)
+                        pd[idx - first] = nan if d == "ERR" else float(d)
+                except Exception:
+                    continue  # a damaged line: its point stays NaN
+        return protocol.sweep_chunk(
+            boot,
+            t0,
+            self.SWEEP_START_MHZ * 1000000,
+            self.SWEEP_STEP_MHZ * 1000000000,  # protocol wants millihertz
+            n_points,
+            first,
+            contrast,
+            pd,
+        )
+
+    def _push_carousel(self):
+        """Queue up to CAROUSEL_PACKETS_PER_WINDOW chunks. A full queue keeps its place for next time."""
+        if self.comms is None:
+            return
+        for _ in range(self.CAROUSEL_PACKETS_PER_WINDOW):
+            try:
+                pkt = self._carousel_packet()
+            except Exception as e:
+                print("[CAROUSEL] Could not build a chunk:", repr(e))
+                return
+            if pkt is None or not self.comms.push_telemetry(pkt):
+                return
+            self._car_pos += 1
+
+    def command_delivered(self, keys):
+        """Ground: it holds these sweeps, [(boot, t0), ...], complete. Stop repeating them (they stay on the card)."""
+        self._note_ground_contact()
+        for boot, t0 in keys:
+            if boot == self.boot_count and t0 > self.mission_time + 60:
+                print(f"[FSM] Ignoring delivered sweep {t0}: later than mission time {self.mission_time:.0f}")
+                continue
+            if (boot, t0) not in self._delivered:
+                self._delivered.append((boot, t0))
+                self._delivered_gen += 1
+                print(f"[FSM] Ground holds sweep (boot {boot}, mission time {t0})")
+        while len(self._delivered) > self.CAROUSEL_DELIVERED_KEPT:
+            self._delivered.pop(0)
+            self._delivered_gen += 1
+
+    def _on_comms_command(self, cmd, plaintext):
+        """Comms calls this for a verified command it does not handle itself (needs a small hook in Comms)."""
+        keys = protocol.parse_delivered(plaintext) if cmd == protocol.CMD_DELIVERED else None
+        if keys is not None:
+            self.command_delivered(keys)
 
     def halt_transmission(self):
         # stop beacon and any outgoing radio tasks
@@ -824,7 +1007,7 @@ class QubeSatFSM:
         p = "ERR" if pd is None else f"{pd:.4e}"
         try:
             with open(self.log_file, "a") as f:
-                f.write(f"{self.mission_time:.1f},{sweep},{freq},{c},{p}\n")
+                f.write(f"{self.mission_time:.1f},{sweep},{freq},{c},{p},{self.boot_count}\n")
             return True
         except Exception as e:
             print("[DATA] Record error:", e)

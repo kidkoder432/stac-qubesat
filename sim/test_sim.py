@@ -179,6 +179,100 @@ def test_low_battery_forces_idle():
     assert w.fsm.state == w.StateID.IDLE
 
 
+
+# ---------------------------------------------------------------- science downlink (carousel)
+def _science_world(hear, stations=1, dt=1.0, hours=3):
+    """A world that has deployed and run science for `hours`, with lossy ground stations listening."""
+    w = fresh(dt=dt)
+    for i in range(stations):
+        w.ground.add_station(hear, seed=11 + i)
+    w.advance(3 * 3600, stop=lambda: w.fsm.deployed)
+    w.advance(hours * 3600)
+    return w
+
+
+def _card_rows_by_sweep(w):
+    sweeps = {}
+    for name in w.science_files():
+        rows = w.read_rows(name)
+        if rows:
+            sweeps[(int(rows[0][5]), int(float(rows[0][0])))] = rows
+    return sweeps
+
+
+def test_a_station_that_hears_30_percent_still_assembles_whole_correct_sweeps_with_no_uplink():
+    w = _science_world(hear=0.3, hours=4)
+    done = [k for k, held, n, complete in w.ground.summary() if complete]
+    assert len(done) >= 2, w.ground.summary()
+    card = _card_rows_by_sweep(w)
+    for key in done:
+        rows = card[key]
+        pts = w.ground.merged.points(key)
+        assert len(pts) == 151
+        for (freq_hz, contrast, pd), row in zip(pts, rows):
+            assert freq_hz == int(row[2]) * 1_000_000
+            if row[3] != "ERR":
+                assert abs(contrast - float(row[3])) < 1e-6
+
+
+def test_two_weak_stations_together_beat_either_alone():
+    def points_held(w):
+        return sum(held for _k, held, _n, _c in w.ground.summary())
+
+    two = _science_world(hear=0.15, stations=2, hours=3)
+    one = _science_world(hear=0.15, stations=1, hours=3)
+    assert points_held(two) > points_held(one)
+
+
+def test_delivered_stops_exactly_the_named_sweeps_and_nothing_is_deleted():
+    w = _science_world(hear=0.6, hours=3)
+    done = w.ground.merged.complete_keys()
+    assert len(done) >= 2
+    files_before = list(w.science_files())
+    named = w.ground_delivered([done[0]])
+    assert named == [done[0]]
+    n0 = w.chunks_sent
+    w.advance(40 * 60)
+    assert w.chunks_sent > n0, "other sweeps keep being sent"
+    assert w.science_files()[: len(files_before)] == files_before, "nothing deleted"
+    # the named sweep is no longer among the chunks sent since
+    import protocol
+
+    sent_after = []
+    orig = w.ground.listen
+    w.ground.listen = lambda pkt: (sent_after.append(protocol.decode_downlink(pkt)), orig(pkt))[1]
+    w.advance(30 * 60)
+    w.ground.listen = orig
+    key_set = {(c["boot"], c["t0"]) for c in sent_after if c}
+    assert done[0] not in key_set and key_set, key_set
+
+
+def test_delivered_keeps_the_never_heard_older_sweep_in_the_carousel():
+    """The case a cumulative ack gets wrong: the ground holds a NEWER sweep and none of an older one."""
+    w = fresh()
+    w.advance(3 * 3600, stop=lambda: w.fsm.deployed)
+    w.advance(2 * 3600)  # a few finished sweeps, nobody listening
+    assert not w.ground.stations
+    card = sorted(_card_rows_by_sweep(w))
+    newest_finished = card[-2]
+    older = card[-3]
+    w.fsm.command_delivered([newest_finished])
+    w.fsm._car_at = None  # force a rescan
+    offered = [k for k, _p in w.fsm._carousel_sweeps()]
+    assert older in offered and newest_finished not in offered
+
+
+def test_the_carousel_works_with_no_ack_and_needs_no_uplink():
+    w = _science_world(hear=1.0, hours=2)
+    assert w.chunks_sent > 100
+    assert w.ground.merged.complete_keys(), "a perfect station gets whole sweeps without ever uplinking"
+
+
+def test_status_packet_and_beacons_still_go_out_alongside_the_science_chunks():
+    w = _science_world(hear=0.5, hours=2)
+    assert w.beacons or w.other_tx
+    assert any(p[1] == 0x03 for _t, p in w.other_tx if isinstance(p, (bytes, bytearray))), "status packets are still sent"
+
 if __name__ == "__main__":
     tests = [(n, f) for n, f in sorted(globals().items()) if n.startswith("test_")]
     failed = 0

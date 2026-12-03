@@ -343,6 +343,10 @@ class World:
         self.resets = 0
         self.beacons = []  # decoded TinyGS beacons heard by the "ground"
         self.other_tx = []  # anything else the satellite sent
+        import ground as _ground
+
+        self.ground = _ground.Ground()  # stations that hear the science downlink; add some with add_station
+        self.chunks_sent = 0
         self._patch_sd_free()
         self.fsm = None
         self.comms = None
@@ -463,9 +467,19 @@ class World:
     def _collect_tx(self):
         if not self.radio.tx:
             return
+        import protocol
         import tinygs_decoder
 
         for pkt in self.radio.tx:
+            chunk = protocol.decode_downlink(pkt)
+            if chunk is not None:
+                self.chunks_sent += 1
+                self.ground.listen(pkt)
+                print(
+                    f"[SIM] TX sweep chunk: sweep (boot {chunk['boot']}, t0 {chunk['t0']}), "
+                    f"points {chunk['first']} to {chunk['first'] + len(chunk['points']) - 1}"
+                )
+                continue
             info = tinygs_decoder.decode(pkt)
             (self.beacons if info else self.other_tx).append((now(), info or pkt))
             if info:
@@ -480,6 +494,25 @@ class World:
         print(f"[SIM] ground queues: set state {self.StateID.name(state)}")
         for _ in range(repeat):
             self.radio.rx.append(self.C.build_state_command(state))
+
+    def ground_delivered(self, keys=None):
+        """
+        The ground names sweeps it holds complete (default: all of them, up to 8). Built exactly as the
+        real uplink would (encrypted command, AES + complement + CRC) and checked the way Comms checks it,
+        then handed to the FSM directly: Comms has no hook for this command yet (it needs Tyler's OK).
+        """
+        import protocol
+
+        keys = list(keys) if keys is not None else self.ground.merged.complete_keys()[: protocol.MAX_DELIVERED]
+        if not keys:
+            print("[SIM] ground has no complete sweep to name")
+            return []
+        body = protocol.delivered_body(keys)
+        plaintext = self.C._decrypt(self.C._encrypt(body + bytes([self.C._crc8(body)])))
+        assert (plaintext[1] ^ plaintext[-2]) == 0xFF and self.C._crc8(bytes(plaintext[:-1])) == plaintext[-1]
+        print(f"[SIM] ground names {len(keys)} complete sweep(s): {keys}")
+        self.fsm._on_comms_command(plaintext[0], plaintext)
+        return keys
 
     # -- inspection --------------------------------------------------------------------
     def science_files(self):

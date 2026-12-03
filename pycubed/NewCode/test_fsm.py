@@ -167,6 +167,7 @@ _dm.DualModeRadio = _StubDualModeRadio
 sys.modules["DualModeRadio"] = _dm
 
 import Comms as C  # noqa: E402
+import protocol as PR  # noqa: E402
 import QubeSatFSM as Q  # noqa: E402
 from StateCodeGenerator import StateID  # noqa: E402
 from Task import Task  # noqa: E402
@@ -1004,6 +1005,237 @@ def test_real_run_loop():
         0 < f.mission_time < f.uptime
     ), "mission time counts from the burn, not from boot"
     assert f.state in (StateID.SCIENCE, StateID.COMMS)
+
+
+# ---------------------------------------------------------------- science downlink carousel
+def _science_run(f, cm, radio, sweeps, extra_points=0):
+    """Deploy (so the mission clock runs), then measure `sweeps` full sweeps plus a few points of the next."""
+    cmd(radio, StateID.DEPLOY)
+    step(f, cm, 1, 3)
+    assert f.deployed
+    cmd(radio, StateID.SCIENCE)
+    step(f, cm, 1, 2)
+    step(f, cm, 10, f._sweep_points() * sweeps + extra_points + 3)
+
+
+def _sweep_keys():
+    """(boot, t0) of every sweep on the card, oldest first, as the ground would name them."""
+    return [(int(r[5]), int(float(r[0]))) for r in _read_rows() if r[2] == "2800"]
+
+
+def _capture(f, accept=lambda n: True):
+    """Replace the telemetry queue with a list; returns it. `accept(n)` False = queue full on call n."""
+    got = []
+
+    def push(p):
+        if not accept(len(got)):
+            return False
+        got.append(bytes(p))
+        return True
+
+    f.comms.push_telemetry = push
+    f._car_pos = 0  # real TX windows during the run already advanced it
+    return got
+
+
+def _windows(f, n):
+    with contextlib.redirect_stdout(io.StringIO()):
+        for i in range(n):
+            f._on_tx_window(i + 1, 1000)  # cadence 1000: no status packet, chunks only
+
+
+def _chunks(got):
+    return [PR.decode_downlink(p, has_header=False) for p in got if p and p[0] == PR.TYPE_SWEEP_CHUNK]
+
+
+def _key(chunk):
+    return (chunk["boot"], chunk["t0"])
+
+
+def _deliver(f, keys):
+    with contextlib.redirect_stdout(io.StringIO()):
+        f.command_delivered(keys)
+
+
+def test_science_rows_carry_the_boot_counter():
+    f, cm, radio = make()
+    _science_run(f, cm, radio, 1)
+    assert all(r[5] == str(f.boot_count) for r in _read_rows())
+
+
+def test_carousel_sends_a_finished_sweep_and_it_matches_the_sd_file():
+    f, cm, radio = make()
+    _science_run(f, cm, radio, 1, extra_points=5)
+    assert f.sweeps_completed == 1
+    got = _capture(f)
+    _windows(f, 4)  # 4 windows x 4 chunks >= the 13 chunks of a sweep
+    chunks = _chunks(got)
+    assert len(chunks) == 16 and all(c is not None for c in chunks)
+    rows = [r for r in _read_rows() if r[1] == "0"]
+    key = (int(rows[0][5]), int(float(rows[0][0])))
+    coll = PR.SweepCollector()
+    for c in chunks:
+        coll.add(c)
+    assert coll.complete(key)
+    pts = coll.points(key)
+    assert len(pts) == 151
+    for (freq_hz, contrast, pd), row in zip(pts, rows):
+        assert freq_hz == int(row[2]) * 1_000_000
+        assert abs(contrast - float(row[3])) < 1e-6
+        assert abs(pd - float(row[4])) <= abs(float(row[4])) * 1e-6
+
+
+def test_carousel_never_sends_the_sweep_being_measured():
+    f, cm, radio = make()
+    _science_run(f, cm, radio, 0, extra_points=70)  # halfway through the first sweep
+    got = _capture(f)
+    _windows(f, 5)
+    assert got == []
+
+
+def test_carousel_sends_nothing_before_any_data_but_the_status_packet_still_goes():
+    f, cm, radio = make()
+    got = _capture(f)
+    with contextlib.redirect_stdout(io.StringIO()):
+        f._on_tx_window(1, 1)
+    assert len(got) == 1 and got[0][0] == 0x03  # the status packet only
+
+
+def test_carousel_takes_turns_between_sweeps_and_repeats_forever():
+    f, cm, radio = make()
+    _science_run(f, cm, radio, 2, extra_points=5)
+    got = _capture(f)
+    _windows(f, 20)  # 80 chunks over 2 finished sweeps x 13 chunks = 26 per round
+    counts = {}
+    for c in _chunks(got):
+        counts[(_key(c), c["first"])] = counts.get((_key(c), c["first"]), 0) + 1
+    assert len(counts) == 26, "every chunk of both sweeps"
+    assert max(counts.values()) - min(counts.values()) <= 1, "taking turns, nobody starved"
+    assert min(counts.values()) >= 3
+
+
+def test_carousel_offers_only_the_newest_finished_sweeps_up_to_the_limit():
+    f, cm, radio = make()
+    k = f.CAROUSEL_SWEEPS
+    _science_run(f, cm, radio, k + 2, extra_points=5)
+    got = _capture(f)
+    _windows(f, 20 * k)
+    keys = sorted({_key(c) for c in _chunks(got)})
+    on_card = _sweep_keys()
+    assert len(on_card) == k + 3 and len(keys) == k
+    assert keys == on_card[-1 - k : -1], "the newest FINISHED sweeps (not the one still being measured)"
+
+
+def test_delivered_names_sweeps_one_by_one_it_is_not_cumulative():
+    f, cm, radio = make()
+    _science_run(f, cm, radio, 2, extra_points=5)
+    older, newer = _sweep_keys()[:2]
+    got = _capture(f)
+    # the ground holds only the NEWER sweep: the older one, never heard, must keep being sent
+    _deliver(f, [newer])
+    _windows(f, 8)
+    assert {_key(c) for c in _chunks(got)} == {older}
+    del got[:]
+    _deliver(f, [older])
+    _windows(f, 3)
+    assert got == [], "both delivered: nothing to repeat"
+
+
+def test_delivered_sweeps_stay_on_the_card():
+    f, cm, radio = make()
+    _science_run(f, cm, radio, 2, extra_points=5)
+    before = _science_files()
+    _deliver(f, _sweep_keys()[:2])
+    assert _science_files() == before and len(_read_rows()) >= 2 * 151
+
+
+def test_delivered_from_the_current_boot_with_a_future_time_is_ignored():
+    f, cm, radio = make()
+    _science_run(f, cm, radio, 1, extra_points=5)
+    _deliver(f, [(f.boot_count, 10**9)])  # later than mission time: would silence a sweep that does not exist yet
+    assert f._delivered == []
+    _deliver(f, [(f.boot_count + 1, 10**9)])  # another boot: cannot be checked, accepted
+    assert f._delivered == [(f.boot_count + 1, 10**9)]
+
+
+def test_the_delivered_list_is_bounded():
+    f, cm, radio = make()
+    _science_run(f, cm, radio, 1, extra_points=5)
+    for i in range(f.CAROUSEL_DELIVERED_KEPT + 10):
+        _deliver(f, [(200, i)])
+    assert len(f._delivered) == f.CAROUSEL_DELIVERED_KEPT
+    assert f._delivered[-1] == (200, f.CAROUSEL_DELIVERED_KEPT + 9) and (200, 0) not in f._delivered
+
+
+def test_a_full_queue_keeps_its_place_so_no_chunk_is_skipped():
+    f, cm, radio = make()
+    _science_run(f, cm, radio, 1, extra_points=5)
+    got = _capture(f, accept=lambda n: n % 4 < 2)  # room for 2 of every 4 attempts, a different 2 each window
+    seen = []
+    for _ in range(40):
+        before = len(got)
+        _windows(f, 1)
+        seen += [c["first"] for c in _chunks(got[before:])]
+        del got[:]
+    expected = [i * 12 for i in range(13)]
+    assert seen[: len(expected)] == expected, "chunks come out in order, none skipped"
+
+
+def test_a_sweep_cut_short_by_a_reboot_is_sent_with_nan_for_what_is_missing():
+    f, cm, radio = make()
+    _science_run(f, cm, radio, 0, extra_points=60)  # 63 points of the first sweep, then the board resets
+    clock[0] = 0.0
+    f2 = _reboot()
+    f2.attach_comms(cm)
+    step(f2, None, 10, 5)
+    got = _capture(f2)
+    _windows(f2, 4)
+    coll = PR.SweepCollector()
+    for c in _chunks(got):
+        coll.add(c)
+    (key,) = coll.sweeps.keys()
+    pts = coll.points(key)
+    assert pts is not None and len(pts) == 151
+    have = [p for p in pts if p[1] == p[1]]
+    assert 55 <= len(have) <= 66, "the points measured before the reset; NaN for the rest"
+
+
+def test_failed_payload_points_go_out_as_nan():
+    f, cm, radio = make()
+    payload_mode["fail"] = True
+    _science_run(f, cm, radio, 1, extra_points=5)
+    payload_mode["fail"] = False
+    got = _capture(f)
+    _windows(f, 4)
+    coll = PR.SweepCollector()
+    for c in _chunks(got):
+        coll.add(c)
+    (key,) = coll.sweeps.keys()
+    assert all(p[1] != p[1] and p[2] != p[2] for p in coll.points(key))
+
+
+def test_a_delivered_command_from_comms_counts_as_ground_contact():
+    f, cm, radio = make()
+    cmd(radio, StateID.DEPLOY)
+    step(f, cm, 1, 3)
+    assert f.deployed
+    f.last_ground_contact = None
+    body = PR.delivered_body([(7, 10)])
+    with contextlib.redirect_stdout(io.StringIO()):
+        f._on_comms_command(PR.CMD_DELIVERED, body + bytes([PR.crc8(body)]))
+    assert f._delivered == [(7, 10)] and f.last_ground_contact is not None
+    with contextlib.redirect_stdout(io.StringIO()):
+        f._on_comms_command(0x01, bytes([0x01, 1, 254, 0]))  # some other command: not ours
+    assert f._delivered == [(7, 10)]
+
+
+def test_a_chunk_is_built_from_the_card_one_at_a_time_not_the_whole_sweep():
+    f, cm, radio = make()
+    _science_run(f, cm, radio, 1, extra_points=5)
+    pos = f._car_pos
+    pkt = f._carousel_packet()
+    assert len(pkt) == 20 + 8 * PR.POINTS_PER_CHUNK
+    assert f._car_pos == pos, "building a chunk does not advance the position"
 
 
 if __name__ == "__main__":

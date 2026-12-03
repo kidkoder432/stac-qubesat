@@ -27,6 +27,7 @@ Example session:
 | Payload | Synthetic ODMR spectrum: two dips around 2870 MHz plus noise (`Settings.odmr_*`). Can be turned off. |
 | Burn wire | The **real `BurnWire.py`** runs over fake `board`, `pwmio` and `digitalio`. Each wire's real on-time and duty are logged, so the `setup()` contract and `duration` blocking are exercised, not copied. A driver fault can be injected (either wire, or one). |
 | Radio | A fake SX127x. `cmd ...` queues a real encrypted state command; beacons the satellite sends are decoded with `tinygs_decoder`. Can be made to hang. |
+| Ground | `station <percent>` adds a ground station that hears only that share of the science packets (random per packet); `ground` shows what they have assembled; `delivered` names the complete sweeps so the satellite stops repeating them. The delivered command is built and checked like the real uplink but handed to the FSM directly: Comms has no hook for it yet. |
 | SD card | A temp directory. Pulling it makes writes fail; inserting it does nothing until `reboot`, because `lib/pycubed.py` only mounts the card at boot. Can be given a small capacity to exercise delete-oldest. |
 | NVM | The flight code's own desktop fallback arrays, kept across `reboot`, cleared by `factory`. |
 | Hard reset | `FatalFault` and `micro.reset()` become a reboot, as `QubeSatFSM.run()` does (10 s wait, crash streak counted). That handler is copied into `world.py`; keep the two in sync. |
