@@ -4,6 +4,8 @@
 **Status:** DRAFT for review by Tyler (Comms owner). Not implemented.
 **Companion document:** `docs/TINYGS_AND_RADIO_CONSTRAINTS.md` (link facts, TinyGS requirements, airtime, sources).
 
+> **Update Dec 2 (from Chandrak): the satellite can transmit whenever it likes, because any station of the worldwide TinyGS network may hear it, but uplinking needs direct contact, a few times a day.** So there is no per-packet acknowledgement. The science-data design: the satellite repeats its sweeps in a carousel, and every packet is usable on its own (it carries the sweep id, the start frequency, the step and its point indexes); the ground merges whatever different stations caught. Optionally, at a contact, the ground sends ONE cumulative "delivered up to sweep t0" command so the satellite stops repeating finished sweeps; the carousel works without it. The implemented format is in `pycubed/NewCode/protocol.py`. The per-packet acknowledgements, bitmaps and retries in messages 3 and 4 and P18 to P25 below are **superseded** and kept only for history.
+
 **How to read it**
 
 | Tag | Meaning |
