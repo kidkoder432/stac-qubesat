@@ -459,7 +459,21 @@ def test_beacon_is_tinygs_packet_and_goes_out():
 def test_snapshot_packet_layout():
     f, cm, radio = make()
     pkt = f.telemetry_packet()
-    assert len(pkt) == 18 and pkt[0] == 3 and pkt[1] == StateID.IDLE
+    assert len(pkt) == 19 and pkt[0] == 3 and pkt[1] == StateID.IDLE
+    assert pkt[18] == 0xFF  # no ground command yet
+
+
+def test_status_packet_shows_the_last_state_the_ground_commanded():
+    f, cm, radio = make()
+    f.command_state(StateID.COMMS)
+    assert f.telemetry_packet()[18] == StateID.COMMS
+    f.transition(StateID.IDLE)  # the FSM's own schedule moves on: the status still proves the command arrived
+    pkt = f.telemetry_packet()
+    assert pkt[1] == StateID.IDLE and pkt[18] == StateID.COMMS
+    f.command_state(99)  # an invalid code is not recorded
+    assert f.telemetry_packet()[18] == StateID.COMMS
+    f.command_state(StateID.STOP)  # STOP is recorded too (it is a real command)
+    assert f.telemetry_packet()[18] == StateID.STOP
 
 
 def test_both_wires_fire_and_deploy_needs_both():
@@ -774,7 +788,7 @@ def test_task_exception_is_isolated_and_counted():
     )  # 3 failures, then it works: no fault, everything else kept running
     assert f.task_error_total == 3 and f.task_errors["Boom"] == 0
     assert f.fault_count == 0 and f.state == StateID.IDLE
-    assert f.telemetry_packet()[-1] == 3
+    assert f.telemetry_packet()[17] == 3
 
 
 def test_task_failing_repeatedly_is_a_fault_and_resets():

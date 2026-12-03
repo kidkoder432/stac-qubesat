@@ -82,7 +82,7 @@ So in the messages below, `0xA0`, `0xAA`, `0xAB`, `0xB0`, `0xBB` and the rest ar
 | Packet | Length | Layout (big-endian) |
 | :-- | :-- | :-- |
 | TinyGS beacon | 15 bytes (16 with the `0xD0` header) | callsign (6 ASCII, space padded), state (1), battery mV (u16, 0 = unknown), temperature (u8, °C + 40, `0xFF` = unknown), mission time (u32, seconds), CRC-8 over the first 14 bytes |
-| FSM status v3 | 18 bytes (19 with the header), no CRC of its own | type `0x03`, state, flags, burn attempts, battery centivolts (u16), IMU temperature (i16, centi-°C), mission time (u32, seconds since the burn, 0 before it), crash count, sweeps completed (u16), next sweep point, payload error count, caught task exceptions |
+| FSM status v3 | 19 bytes (20 with the header), no CRC of its own | type `0x03`, state, flags, burn attempts, battery centivolts (u16), IMU temperature (i16, centi-°C), mission time (u32, seconds since the burn, 0 before it), crash count, sweeps completed (u16), next sweep point, payload error count, caught task exceptions, last state the ground commanded (0xFF = none; proves a command was heard even if the FSM moved on) |
 
 Status flags: bit 0 unused (was the ground lock), 1 deployed, 2 SD, 3 burn wire, 4 payload, 5 solar, 6 radio, 7 ground heard.
 

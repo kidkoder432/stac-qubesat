@@ -137,7 +137,7 @@ Uplink commands: AES-128-ECB encrypted, CRC-8 \+ complement check.
 
 The ground repeats a state code for reliability and every copy reaches the FSM. A command for the state the satellite is already in changes nothing and NVM is only written when the state code changes. Entering DEPLOY by command re-arms both burn wires even if they gave up before; to re-burn while already in DEPLOY, command another state first.
 
-Downlink: (a) **beacon** every 30 min in TinyGS format (15 bytes: callsign, state, battery mV, temp, mission time, CRC-8); (b) **internal status** packet (18 bytes, first byte `0x03`: state, flags incl. deployed/equipment/ground-heard (bit 0 unused), burn attempts, battery, temp, mission time, crash count, sweeps completed, next sweep point, payload error count, caught exceptions) every `telem_cadence` TX windows. **Science data is not downlinked yet.**
+Downlink: (a) **beacon** every 30 min in TinyGS format (15 bytes: callsign, state, battery mV, temp, mission time, CRC-8); (b) **internal status** packet (19 bytes, first byte `0x03`: state, flags incl. deployed/equipment/ground-heard (bit 0 unused), burn attempts, battery, temp, mission time, crash count, sweeps completed, next sweep point, payload error count, caught exceptions, last state the ground commanded) every `telem_cadence` TX windows. **Science data is not downlinked yet.**
 
 ## 5\. Safety and failure behavior (as implemented)
 

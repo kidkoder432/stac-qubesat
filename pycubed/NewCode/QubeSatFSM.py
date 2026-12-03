@@ -278,6 +278,7 @@ class QubeSatFSM:
         self._last_burn_time = None  # uptime of the last burn attempt
         # uptime of the first command heard after deploy; remembered across reboots so a
         # working antenna is not burned again after every reset
+        self.last_commanded = 0xFF  # last state the ground commanded (0xFF = none), for the status packet
         self.last_ground_contact = 0.0 if (self.deployed and _load_contact()) else None
         self.power = PowerLevel()
         self.temperature = (
@@ -620,6 +621,7 @@ class QubeSatFSM:
         new_state = code
         print(f"[FSM] Ground command: {StateID.name(new_state)}")
         self._note_ground_contact()
+        self.last_commanded = new_state  # shown in the status packet (even if the FSM later moves on)
         if new_state == StateID.STOP:
             # Comms has already stopped transmitting (it keeps listening). The FSM keeps
             # running in its current state; sending any non-zero state resumes transmission.
@@ -636,7 +638,7 @@ class QubeSatFSM:
 
     def telemetry_packet(self):
         """
-        18-byte snapshot of internal state, big-endian:
+        19-byte snapshot of internal state, big-endian:
           u8  packet type/version (0x03). A TinyGS beacon starts with the ASCII callsign
               (e.g. 'S'), so a first byte of 0x03 identifies this packet.
           u8  state code
@@ -651,6 +653,8 @@ class QubeSatFSM:
           u8  next sweep point (0 = first frequency)
           u8  consecutive science points with no payload answer
           u8  caught task exceptions since boot (watcher), saturating
+          u8  last state the ground commanded since boot (0xFF = none yet). Proves a command was heard
+              even when the FSM's own schedule has already moved to another state.
         """
         eq = self.equipment_check
         flags = (
@@ -671,7 +675,7 @@ class QubeSatFSM:
         err = getattr(cubesat, "c_state_err", 0)
         point = (self.current_sweep_freq - self.SWEEP_START_MHZ) // self.SWEEP_STEP_MHZ
         return struct.pack(
-            ">BBBBHhIBHBBB",
+            ">BBBBHhIBHBBBB",
             3,
             int(self.state),
             flags,
@@ -684,6 +688,7 @@ class QubeSatFSM:
             max(0, min(point, 255)),
             self.payload_errors & 0xFF,
             self.task_error_total & 0xFF,
+            self.last_commanded & 0xFF,
         )
 
     def _on_tx_window(self, window_num, cadence):
