@@ -4,6 +4,7 @@ Comms.py  —  CubeSat communications system (CircuitPython / PyCubed).
 Merged from Tyler's `tinygs` branch (ArcticaNova/qubesat, last commit 8acfe8b: FSK uplink,
 LoRa downlink, send_raw, sync-word fix) plus these changes for the FSM:
   - on_state_command(code) callback
+  - on_command(cmd, plaintext) callback for other verified commands (e.g. 0x04 delivered)
   - no dedup in Comms (the FSM ignores a command for the state it is already in)
   - radio_errors counter and reconfigure()
   - frequency 437.42 MHz (team answer)
@@ -409,6 +410,7 @@ class CommsManager:
         self.on_state_command = None  # fn(new_state_code: int)
         self.on_tx_window = None  # fn(window_num: int, cadence: int)
         self.on_amateur_rx = None  # fn(payload: bytes)
+        self.on_command = None  # fn(cmd: int, plaintext: bytes): verified commands Comms does not handle
         self.set_modulation(default_modulation)
 
     # ── Public API ──────────────────────────────────────────────────────────────
@@ -629,7 +631,11 @@ class CommsManager:
                 print("[COMMS] Modulation change failed:", e)
 
         else:
-            print("[COMMS] Unknown command type:", cmd)
+            # Not a command Comms knows: hand the verified plaintext to whoever registered (the FSM).
+            if self.on_command is not None:
+                self.on_command(cmd, plaintext)
+            else:
+                print("[COMMS] Unknown command type:", cmd)
 
     def _receive(self):
         try:

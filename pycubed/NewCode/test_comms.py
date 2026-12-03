@@ -227,6 +227,36 @@ class TestMergedChanges(unittest.TestCase):
         self.send_command(Comms.build_state_command(Comms.STATE_IDLE))
         self.assertEqual(self.got, [Comms.STATE_IDLE])
 
+    def _packet(self, body):
+        return bytes([Comms.HDR_COMMAND]) + Comms._encrypt(body + bytes([Comms._crc8(body)]))
+
+    def test_unknown_verified_command_goes_to_on_command(self):
+        import protocol
+
+        keys = [(i, 1000 * i + 7) for i in range(8)]  # 8 sweeps: the longest delivered command
+        seen = []
+        self.comms.on_command = lambda cmd, plain: seen.append((cmd, bytes(plain)))
+        self.send_command(self._packet(protocol.delivered_body(keys)))
+        self.assertEqual(len(seen), 1)
+        self.assertEqual(seen[0][0], protocol.CMD_DELIVERED)
+        self.assertEqual(protocol.parse_delivered(seen[0][1]), keys)
+        self.assertEqual(self.got, [])  # not a state command
+
+    def test_corrupt_command_never_reaches_on_command(self):
+        seen = []
+        self.comms.on_command = lambda cmd, plain: seen.append(cmd)
+        body = bytes([0x04, 1, 3, 0, 0, 0, 5, 0xFE])  # complement byte should be 0xFE = ~1: valid
+        good = self._packet(body)
+        bad = good[:-1] + bytes([good[-1] ^ 1])  # damaged ciphertext: fails decrypt/complement/CRC
+        self.send_command(bad)
+        self.assertEqual(seen, [])
+        self.send_command(self._packet(bytes([0x04, 1, 3, 0, 0, 0, 5, 0x00])))  # wrong complement
+        self.assertEqual(seen, [])
+
+    def test_unknown_command_without_callback_is_ignored(self):
+        self.comms.on_command = None
+        self.send_command(self._packet(bytes([0x7E, 1, 0, 0xFE])))  # must not raise
+
     def test_stop_command_and_unknown_code(self):
         self.send_command(Comms.build_state_command(Comms.STATE_STOP))
         self.assertEqual(self.got, [Comms.STATE_STOP])
