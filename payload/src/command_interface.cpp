@@ -1,4 +1,5 @@
 #include "command_interface.h"
+#include "thermostat.h"
 #include "power.h"
 #include "sensors.h"
 #include "microwave.h"
@@ -262,6 +263,7 @@ void checkUART() {
         uint8_t heater_num = d0;
         bool state = (d1 == 0xFF);
         if (heater_num >= 1 && heater_num <= 4) {
+          thermostatManualOverride(heater_num);  // the PyCubed took this heater over
           setHeater(heater_num, state);
           sendACK();
         } else {

@@ -5,6 +5,7 @@
 #include "microwave.h"
 #include "external_bus.h"
 #include "command_interface.h"
+#include "thermostat.h"
 
 void printMenu() {
   Serial.println("\n====================== PAYLOAD DEVELOPER CONSOLE ======================");
@@ -16,7 +17,8 @@ void printMenu() {
   Serial.println("  pwr status               - Show rail states");
   Serial.println("\n[HEATERS]");
   Serial.println("  heat <1..4> [on|off]     - Set heater channel state  (shortcut: '8'..'b')");
-  Serial.println("  heat all <on|off>        - Turn all heaters on/off");
+  Serial.println("  heat all <on|off>        - Turn all heaters on/off  (a manual command takes that heater off the thermostat)");
+  Serial.println("  thermo [on|off]          - Thermostat status; 'on' hands every heater back to it, 'off' stops it");
   Serial.println("\n[SENSORS]");
   Serial.println("  rtd [all]                - Read all 7 RTD sensors    (shortcut: 'r')");
   Serial.println("  rtd <1..7>               - Read single RTD sensor    (shortcut: 'r1'..'r7')");
@@ -167,10 +169,10 @@ void processDeveloperCommand(String cmdLine) {
       case '5': testMicrowave(); return;
       case '6': testExtI2C(); return;
       case '7': testExtUART(); return;
-      case '8': toggleHeater(1); return;
-      case '9': toggleHeater(2); return;
-      case 'a': case 'A': toggleHeater(3); return;
-      case 'b': case 'B': toggleHeater(4); return;
+      case '8': thermostatManualOverride(1); toggleHeater(1); return;
+      case '9': thermostatManualOverride(2); toggleHeater(2); return;
+      case 'a': case 'A': thermostatManualOverride(3); toggleHeater(3); return;
+      case 'b': case 'B': thermostatManualOverride(4); toggleHeater(4); return;
       case 'r': case 'R': readAllRTDTemperatures(); return;
       case 'c': case 'C': calibrateRTDs(); return;
       case 't': case 'T': continuousRTDMonitoring(); return;
@@ -231,11 +233,12 @@ void processDeveloperCommand(String cmdLine) {
   else if (cmdLower == "heat" || cmdLower == "heater") {
     if (arg1Lower == "all") {
       bool state = (arg2Lower == "on");
-      for (int i = 1; i <= 4; i++) setHeater(i, state);
+      for (int i = 1; i <= 4; i++) { thermostatManualOverride(i); setHeater(i, state); }
     }
     else {
       int h = arg1.toInt();
       if (h >= 1 && h <= 4) {
+        thermostatManualOverride(h);
         if (arg2Lower == "on") setHeater(h, true);
         else if (arg2Lower == "off") setHeater(h, false);
         else toggleHeater(h);
@@ -244,6 +247,12 @@ void processDeveloperCommand(String cmdLine) {
         Serial.println("Usage: heat <1..4|all> [on|off]");
       }
     }
+  }
+  // ---------------- THERMOSTAT ----------------
+  else if (cmdLower == "thermo") {
+    if (arg1Lower == "on") thermostatEnable(true);
+    else if (arg1Lower == "off") thermostatEnable(false);
+    else thermostatPrintStatus();
   }
   // ---------------- RTD SENSORS ----------------
   else if (cmdLower == "rtd") {

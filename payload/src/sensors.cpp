@@ -8,8 +8,8 @@ void setSensorQuiet(bool quiet) { g_sensor_quiet = quiet; }
 // ======================= AD4130 CONFIG: RTD =======================
 
 bool ad4130_configure_for_rtd_generic(int cs_pin, int device_num, int channel_num, RTDConfig& config) {
-  Serial.printf("Configuring AD4130 #%d Channel %d for RTD measurement...\n", device_num, channel_num);
-  Serial.printf("  Pin config: IOUT=AIN%d, RTD+=AIN%d, RTD-=AIN%d\n",
+  if (!g_sensor_quiet) Serial.printf("Configuring AD4130 #%d Channel %d for RTD measurement...\n", device_num, channel_num);
+  if (!g_sensor_quiet) Serial.printf("  Pin config: IOUT=AIN%d, RTD+=AIN%d, RTD-=AIN%d\n",
     config.excitation_pin, config.positive_pin, config.negative_pin);
 
   // Reset device only for first channel
@@ -22,10 +22,10 @@ bool ad4130_configure_for_rtd_generic(int cs_pin, int device_num, int channel_nu
     uint8_t model_id = id & 0x03;
 
     if (silicon_id != AD4130_SILICON_ID_EXPECTED) {
-      Serial.printf("  ✗ Unexpected AD4130 silicon ID: 0x%02X (raw ID=0x%02X)\n", silicon_id, id);
+      if (!g_sensor_quiet) Serial.printf("  ✗ Unexpected AD4130 silicon ID: 0x%02X (raw ID=0x%02X)\n", silicon_id, id);
       return false;
     }
-    Serial.printf("  ✓ AD4130 Device detected: silicon_id=0x%X, model_id=0x%X (raw 0x%02X)\n",
+    if (!g_sensor_quiet) Serial.printf("  ✓ AD4130 Device detected: silicon_id=0x%X, model_id=0x%X (raw 0x%02X)\n",
       silicon_id, model_id, id);
 
     // ADC control: IDLE mode, internal reference enabled
@@ -33,7 +33,7 @@ bool ad4130_configure_for_rtd_generic(int cs_pin, int device_num, int channel_nu
     ad4130_write_register_16(cs_pin, AD4130_REG_ADC_CONTROL, adc_control_val);
     delay(10);
     uint16_t adc_readback = ad4130_read_register_16(cs_pin, AD4130_REG_ADC_CONTROL);
-    Serial.printf("  ✓ ADC Control configured: wrote 0x%04X, read 0x%04X\n", adc_control_val, adc_readback);
+    if (!g_sensor_quiet) Serial.printf("  ✓ ADC Control configured: wrote 0x%04X, read 0x%04X\n", adc_control_val, adc_readback);
   }
 
   // Configure Channel (24-bit)
@@ -45,7 +45,7 @@ bool ad4130_configure_for_rtd_generic(int cs_pin, int device_num, int channel_nu
   ad4130_write_register_24(cs_pin, AD4130_REG_CHANNEL_0 + channel_num, channel_config);
   delay(10);
   uint32_t channel_readback = ad4130_read_register_24(cs_pin, AD4130_REG_CHANNEL_0 + channel_num);
-  Serial.printf("  ✓ Channel %d configured: wrote 0x%06X, read 0x%06X\n", channel_num, channel_config, channel_readback);
+  if (!g_sensor_quiet) Serial.printf("  ✓ Channel %d configured: wrote 0x%06X, read 0x%06X\n", channel_num, channel_config, channel_readback);
 
   // Setup 0 configuration (only once per device)
   if (channel_num == 0) {
@@ -59,16 +59,16 @@ bool ad4130_configure_for_rtd_generic(int cs_pin, int device_num, int channel_nu
     ad4130_write_register_16(cs_pin, AD4130_REG_CONFIG_0, config0_val);
     delay(10);
     uint16_t config0_readback = ad4130_read_register_16(cs_pin, AD4130_REG_CONFIG_0);
-    Serial.printf("  ✓ CONFIG_0 configured: wrote 0x%04X, read 0x%04X\n", config0_val, config0_readback);
+    if (!g_sensor_quiet) Serial.printf("  ✓ CONFIG_0 configured: wrote 0x%04X, read 0x%04X\n", config0_val, config0_readback);
 
     // Filter 0
     ad4130_write_register(cs_pin, AD4130_REG_FILTER_0, 0x04);
     delay(10);
     uint8_t filter0_readback = ad4130_read_register(cs_pin, AD4130_REG_FILTER_0);
-    Serial.printf("  ✓ FILTER_0 configured: wrote 0x04, read 0x%02X\n", filter0_readback);
+    if (!g_sensor_quiet) Serial.printf("  ✓ FILTER_0 configured: wrote 0x04, read 0x%02X\n", filter0_readback);
   }
 
-  Serial.printf("  ✓ AD4130 #%d Channel %d RTD configuration complete\n", device_num, channel_num);
+  if (!g_sensor_quiet) Serial.printf("  ✓ AD4130 #%d Channel %d RTD configuration complete\n", device_num, channel_num);
   return true;
 }
 
@@ -230,12 +230,12 @@ float calculatePhotocurrent(uint32_t adc_data) {
 // ======================= READ RTD / PHOTODIODE =======================
 
 bool readRTDSensorGeneric(int cs_pin, int device_num, int channel_num, float& temperature, float& resistance) {
-  Serial.printf("Reading RTD sensor device #%d channel %d...\n", device_num, channel_num);
+  if (!g_sensor_quiet) Serial.printf("Reading RTD sensor device #%d channel %d...\n", device_num, channel_num);
 
   // Single sequence measurement
   uint16_t adc_control_single = AD4130_ADC_CONTROL_SINGLE;
   ad4130_write_register_16(cs_pin, AD4130_REG_ADC_CONTROL, adc_control_single);
-  Serial.printf("  ✓ Started single sequence mode (0x%04X)\n", adc_control_single);
+  if (!g_sensor_quiet) Serial.printf("  ✓ Started single sequence mode (0x%04X)\n", adc_control_single);
 
   // Wait for conversion complete (RDY bit clear)
   int timeout = 1000;
@@ -249,25 +249,45 @@ bool readRTDSensorGeneric(int cs_pin, int device_num, int channel_num, float& te
   }
 
   if (timeout <= 0) {
-    Serial.printf("  ✗ AD4130 #%d conversion timeout (status: 0x%02X)\n", device_num, status);
+    if (!g_sensor_quiet) Serial.printf("  ✗ AD4130 #%d conversion timeout (status: 0x%02X)\n", device_num, status);
     return false;
   }
 
-  Serial.printf("  ✓ Conversion complete after %d ms (status: 0x%02X)\n", 1000 - timeout, status);
+  if (!g_sensor_quiet) Serial.printf("  ✓ Conversion complete after %d ms (status: 0x%02X)\n", 1000 - timeout, status);
 
   uint32_t adc_data = ad4130_read_data(cs_pin);
-  Serial.printf("  ✓ Raw ADC data: 0x%06X (%u)\n", adc_data, (unsigned int)adc_data);
+  if (!g_sensor_quiet) Serial.printf("  ✓ Raw ADC data: 0x%06X (%u)\n", adc_data, (unsigned int)adc_data);
 
   resistance = calculateRTDResistance(adc_data);
   temperature = calculateTemperature(resistance);
 
-  Serial.printf("  ✓ Calculated resistance: %.1f Ω\n", resistance);
-  Serial.printf("  ✓ Calculated temperature: %.2f °C\n", temperature);
+  if (!g_sensor_quiet) Serial.printf("  ✓ Calculated resistance: %.1f Ω\n", resistance);
+  if (!g_sensor_quiet) Serial.printf("  ✓ Calculated temperature: %.2f °C\n", temperature);
 
   // Return to IDLE
   uint16_t adc_control_idle = AD4130_ADC_CONTROL_IDLE;
   ad4130_write_register_16(cs_pin, AD4130_REG_ADC_CONTROL, adc_control_idle);
 
+  return true;
+}
+
+// One RTD (rtd_index 0..6), no console output, calibration applied. For the thermostat.
+// Needs the 5 V rail on. Reconfigures and resets that RTD's ADC, so if it is the photodiode's ADC
+// (device 2, RTD6/7) the photodiode must be configured again afterwards.
+bool readRTDTemperatureQuiet(int rtd_index, float& temp_c) {
+  if (rtd_index < 0 || rtd_index > 6 || !rtd_configs[rtd_index].enabled) return false;
+  initRTDSPI();
+  RTDConfig& c = rtd_configs[rtd_index];
+  const bool was_quiet = g_sensor_quiet;
+  g_sensor_quiet = true;
+  float t = 0, r = 0;
+  bool ok = ad4130_configure_for_rtd_generic(c.cs_pin, c.device_num, 0, c) &&
+            readRTDSensorGeneric(c.cs_pin, c.device_num, 0, t, r);
+  g_sensor_quiet = was_quiet;
+  if (c.device_num == PHOTODIODE_DEVICE) photodiode_configured = false;
+  if (!ok) return false;
+  if (rtd_cal[rtd_index].valid) t = t * rtd_cal[rtd_index].gain + rtd_cal[rtd_index].offset;
+  temp_c = t;
   return true;
 }
 

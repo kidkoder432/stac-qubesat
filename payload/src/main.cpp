@@ -7,6 +7,7 @@
 #include "external_bus.h"
 #include "command_interface.h"
 #include "diagnostics.h"
+#include "thermostat.h"
 
 // !! make sure to change this to 0 during handoff 
 #define TESTING 1
@@ -42,5 +43,6 @@ void loop() {
   handleDeveloperCLI();
 #endif
 
-  
+  // Heater thermostat: cheap when no sample is due, one RTD read (~250 ms) when one is.
+  thermostatUpdate();
 }

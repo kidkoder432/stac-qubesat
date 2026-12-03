@@ -16,6 +16,7 @@ float calculatePhotocurrent(uint32_t adc_data);
 // Sensor reading
 bool readRTDSensorGeneric(int cs_pin, int device_num, int channel_num, float& temperature, float& resistance);
 bool readRTDSensor(int cs_pin, int device_num, float& temperature, float& resistance);
+bool readRTDTemperatureQuiet(int rtd_index, float& temp_c);  // for the thermostat; see sensors.cpp
 bool readPhotodiodeSensor(int cs_pin, int device_num, int channel_num, float& photocurrent);
 bool ensurePhotodiodeADCConfigured();
 bool measurePhotodiodeOnce(float& photocurrent);
