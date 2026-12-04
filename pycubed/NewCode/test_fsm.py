@@ -584,50 +584,121 @@ def _set_mission_time(f, seconds):
     f._clock_started_at = f.uptime
 
 
-def test_schedule_14_days_science_then_7_comms_3_science():
+def test_schedule_14_days_science_then_credit_rule():
     f, cm, radio = make()
     S = Q.QubeSatFSM
-    for t in (0, 100, S.SCIENCE_ONLY_S - 1):
-        _set_mission_time(f, t)
+    for m in (0, 100, S.SCIENCE_ONLY_S - 1):
+        _set_mission_time(f, m)
         assert f._scheduled_state() == StateID.SCIENCE
-    for k in range(25):  # 2.5 cycles
-        _set_mission_time(f, S.SCIENCE_ONLY_S + k * S.SLOT_S)
-        expected = StateID.COMMS if (k % 10) < 7 else StateID.SCIENCE
-        assert f._scheduled_state() == expected, k
-    _set_mission_time(f, S.SCIENCE_ONLY_S + 7 * S.SLOT_S - 1)
-    assert f._scheduled_state() == StateID.COMMS
-    _set_mission_time(f, S.SCIENCE_ONLY_S + 7 * S.SLOT_S)
+    _set_mission_time(f, S.SCIENCE_ONLY_S)
+    f.state = StateID.IDLE
+    f.science_credit = 0
+    assert f._scheduled_state() == StateID.DIGIPEATER, "day 14 starts with no credit"
+    f.science_credit = S.SCIENCE_MIN_RUN_S - 1
+    assert f._scheduled_state() == StateID.DIGIPEATER, "not enough credit to start science"
+    f.science_credit = S.SCIENCE_MIN_RUN_S
     assert f._scheduled_state() == StateID.SCIENCE
+    f.state = StateID.SCIENCE
+    f.science_credit = 1
+    assert f._scheduled_state() == StateID.SCIENCE, "a running science stays while any credit is left"
+    f.science_credit = 0
+    assert f._scheduled_state() == StateID.DIGIPEATER
 
 
-def test_split_is_70_30_after_two_weeks():
+def test_digipeating_earns_a_quarter_second_and_science_spends_one():
+    f, cm, radio = make()
+    S = Q.QubeSatFSM
+    _set_mission_time(f, S.SCIENCE_ONLY_S)
+    f.state = StateID.DIGIPEATER
+    f.science_credit = 0
+    f._ledger_t = Q.time.monotonic()
+    clock[0] += 100
+    f._account_ledger()
+    assert abs(f.science_credit - 25.0) < 1e-6  # 80% share: 100 s digipeating earns 25 s of science
+    f.state = StateID.SCIENCE
+    clock[0] += 10
+    f._account_ledger()
+    assert abs(f.science_credit - 15.0) < 1e-6
+    f.state = StateID.IDLE  # other states neither earn nor spend
+    clock[0] += 50
+    f._account_ledger()
+    assert abs(f.science_credit - 15.0) < 1e-6
+    f.state = StateID.DIGIPEATER
+    clock[0] += 100000  # a stall: counted as at most LEDGER_MAX_DT_S
+    f._account_ledger()
+    assert abs(f.science_credit - (15.0 + S.LEDGER_MAX_DT_S * 0.25)) < 1e-6
+    f.state = StateID.SCIENCE
+    f.science_credit = S.SCIENCE_CREDIT_MAX_S
+    f.state = StateID.DIGIPEATER
+    clock[0] += 100
+    f._account_ledger()
+    assert f.science_credit == S.SCIENCE_CREDIT_MAX_S, "banked credit is capped at one hour"
+
+
+def test_digipeater_share_never_drops_below_the_target_after_two_weeks():
     f, cm, radio = make()
     step(f, cm, 10, 380)  # deploy
     assert f.deployed
     S = Q.QubeSatFSM
     _set_mission_time(f, S.SCIENCE_ONLY_S)
-    comms = science = 0
-    for _ in range(6000):  # 10 full cycles of 100 min, 10 s per step
+    digi = science = 0
+    worst = 1.0
+    longest_run = run = 0
+    for _ in range(9000):  # 25 hours, 10 s per step
         step(f, cm, 10, 1)
-        if f.state == StateID.COMMS:
-            comms += 1
+        if f.state == StateID.DIGIPEATER:
+            digi += 1
+            run = 0
         elif f.state == StateID.SCIENCE:
             science += 1
-    frac = comms / float(comms + science)
-    assert 0.69 <= frac <= 0.71, frac
+            run += 10
+            longest_run = max(longest_run, run)
+        if digi + science:
+            worst = min(worst, digi / float(digi + science))
+    assert science > 0 and digi > 0
+    assert worst >= S.DIGIPEATER_SHARE - 0.01, worst  # one tick of rounding at most
+    assert longest_run <= S.SCIENCE_CREDIT_MAX_S + 30, longest_run  # never more than about an hour of science at once
+
+
+def test_ground_commanded_science_spends_credit_and_the_rule_wins_back():
+    f, cm, radio = make()
+    step(f, cm, 10, 380)
+    S = Q.QubeSatFSM
+    _set_mission_time(f, S.SCIENCE_ONLY_S)
+    step(f, cm, 10, 3)
+    assert f.state == StateID.DIGIPEATER
+    cmd(radio, StateID.SCIENCE)
+    step(f, cm, 10, 1)
+    # no credit: the next transition check puts it back
+    step(f, cm, 10, 3)
+    assert f.state == StateID.DIGIPEATER
 
 
 def test_after_low_battery_returns_to_the_scheduled_state():
     f, cm, radio = make()
     step(f, cm, 10, 380)
     S = Q.QubeSatFSM
-    _set_mission_time(f, S.SCIENCE_ONLY_S + 2 * S.SLOT_S)  # a COMMS slot
+    _set_mission_time(f, S.SCIENCE_ONLY_S + 100)  # no credit yet: the schedule says DIGIPEATER
     cubesat.battery_voltage = 5.9
     step(f, cm, 30, 3)
     assert f.state == StateID.IDLE
     cubesat.battery_voltage = 8.4
     step(f, cm, 10, 3)
-    assert f.state == StateID.COMMS
+    assert f.state == StateID.DIGIPEATER
+
+
+def test_science_state_also_sends_the_beacon_and_digipeater_pauses_the_carousel():
+    f, cm, radio = make()
+    step(f, cm, 10, 380)
+    assert f.state == StateID.SCIENCE
+    assert "Beacon" in [t.name for t in f.tasks]
+    f.transition(StateID.DIGIPEATER)
+    assert "Beacon" in [t.name for t in f.tasks]
+    assert f.state == StateID.DIGIPEATER
+    calls = []
+    f._carousel_packet = lambda: calls.append(1)
+    f._push_carousel()
+    assert not calls, "no science chunks are queued while digipeating"
 
 
 def _science_files():
@@ -970,7 +1041,7 @@ def test_bench_main_runs_the_fsm_without_energising_the_burn_wire():
     cls = Q.QubeSatFSM
     saved = (
         cls.DEPLOY_AFTER_IDLE_S,
-        cls.SLOT_S,
+        cls.SCIENCE_MIN_RUN_S,
         cls.SCIENCE_ONLY_S,
     )  # build() changes class constants
     try:
@@ -987,7 +1058,7 @@ def test_bench_main_runs_the_fsm_without_energising_the_burn_wire():
         assert Q.BurnWire is bench_main._DryBurn
     finally:
         Q.BurnWire = real
-        cls.DEPLOY_AFTER_IDLE_S, cls.SLOT_S, cls.SCIENCE_ONLY_S = saved
+        cls.DEPLOY_AFTER_IDLE_S, cls.SCIENCE_MIN_RUN_S, cls.SCIENCE_ONLY_S = saved
         del cubesat.radio1
 
 

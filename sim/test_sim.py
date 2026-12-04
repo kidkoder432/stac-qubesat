@@ -81,6 +81,34 @@ def test_after_14_days_the_schedule_starts_giving_comms_slots():
     assert w.StateID.COMMS in states
 
 
+def test_digipeater_share_stays_at_least_80_percent_for_days_with_reboots():
+    """The IARU rule: after day 14 the satellite digipeats at least 70% of the time. We aim for 80%.
+    A reboot loses the science credit (RAM only), which can only mean MORE digipeating."""
+    w = fresh(dt=10.0)
+    w.advance(3 * 3600, stop=lambda: w.fsm.deployed)
+    w.advance(15 * 86400, stop=lambda: w.fsm.mission_time >= w.fsm.SCIENCE_ONLY_S)  # day 14 of mission time
+    assert w.fsm.mission_time >= w.fsm.SCIENCE_ONLY_S
+    digi = sci = 0
+    worst = 1.0
+    longest = run = 0
+    for i in range(4 * 24 * 6):  # 4 days in 10-minute steps
+        if i and i % 150 == 0:
+            w.reboot()
+        w.advance(600)
+        if w.fsm.state == w.StateID.DIGIPEATER:
+            digi += 1
+            run = 0
+        elif w.fsm.state == w.StateID.SCIENCE:
+            sci += 1
+            run += 1
+            longest = max(longest, run)
+        if digi + sci:
+            worst = min(worst, digi / float(digi + sci))
+    assert sci > 0, "some science still happens"
+    assert worst >= 0.8 - 0.02, worst  # 10-minute sampling
+    assert longest * 600 <= w.fsm.SCIENCE_CREDIT_MAX_S + 600, "no science run much over one hour"
+
+
 def test_reboot_keeps_mission_time_and_deployed_but_restarts_the_sweep_in_a_new_file():
     """Documents current behaviour: a half sweep stays in the old file; the next starts at 2800."""
     w = fresh()

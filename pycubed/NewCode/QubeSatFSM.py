@@ -223,15 +223,18 @@ class QubeSatFSM:
     CAROUSEL_FILES_SCANNED = 32  # newest files (by name) looked at per scan; each costs one short read
     SCIENCE_DIR = "/sd/data"  # where cubesat.new_file("/data/mission") puts the files
 
-    # Science / comms split (Q-S6, TODO B1). Measured in mission time (seconds since the burn):
-    #   first SCIENCE_ONLY_S: 100% SCIENCE (the IARU agreement)
-    #   after that: a repeating cycle of SLOT_S slots, COMMS_SLOTS of COMMS then SCIENCE_SLOTS of
-    #   SCIENCE (7 x 10 min comms, 3 x 10 min science = 70% / 30%).
-    # The state is a pure function of mission time, so it also survives a reboot.
+    # Science / digipeater split (IARU deal; Q-S6, TODO B1). Measured in mission time (seconds since the burn):
+    #   first SCIENCE_ONLY_S: 100% SCIENCE
+    #   after that the satellite must DIGIPEAT at least 70% of the time. Only DIGIPEATER time EARNS science
+    #   time, and SCIENCE time spends it (a ground-commanded SCIENCE spends it too). With a margin we aim for
+    #   DIGIPEATER_SHARE = 80%: each second digipeating earns (1-0.8)/0.8 = 0.25 s of science.
+    #   So digipeating is never below 80% of (digipeating + science) time, at any moment.
+    # The credit lives in RAM only. A reboot loses it, which just means more digipeating (always allowed).
     SCIENCE_ONLY_S = 14 * 24 * 3600
-    SLOT_S = 10 * 60
-    COMMS_SLOTS = 7
-    SCIENCE_SLOTS = 3
+    DIGIPEATER_SHARE = 0.80  # the agreement says 70; the rest is margin
+    SCIENCE_CREDIT_MAX_S = 3600  # one hour: the most science in one go (battery and heat), and the most that can be banked
+    SCIENCE_MIN_RUN_S = 600  # do not start science with less credit than this (no flapping between states)
+    LEDGER_MAX_DT_S = 120  # one accounting step counts at most this much time (a stall must not earn credit)
 
     # initalizing some values/parts of the qubesat (still very incomplete atp)
     """
@@ -278,6 +281,8 @@ class QubeSatFSM:
         self._last_burn_time = None  # uptime of the last burn attempt
         # uptime of the first command heard after deploy; remembered across reboots so a
         # working antenna is not burned again after every reset
+        self.science_credit = 0.0  # seconds of science earned by digipeating (RAM only)
+        self._ledger_t = time.monotonic()
         self.last_commanded = 0xFF  # last state the ground commanded (0xFF = none), for the status packet
         self.last_ground_contact = 0.0 if (self.deployed and _load_contact()) else None
         self.power = PowerLevel()
@@ -380,7 +385,7 @@ class QubeSatFSM:
             StateID.IDLE: self.build_idle_tasks,
             StateID.DEPLOY: self.build_deploy_tasks,
             StateID.SCIENCE: self.build_science_tasks,
-            StateID.COMMS: self.build_comms_tasks,
+            StateID.DIGIPEATER: self.build_digipeater_tasks,
         }
 
     def _build_tasks_for_state(self, state: int):
@@ -479,7 +484,7 @@ class QubeSatFSM:
         ]
         return tasks
 
-    def build_comms_tasks(self):
+    def build_digipeater_tasks(self):
         tasks = [
             Task(
                 "Solar Panel Enable",
@@ -539,6 +544,13 @@ class QubeSatFSM:
                 func=self._task_receive_data,
             ),
             Task(
+                "Beacon",
+                4,
+                self.periods["beacon"],
+                schedule_later=True,
+                func=self._task_beacon,
+            ),
+            Task(
                 "Transition Check",
                 5,
                 self.periods["transition"],
@@ -564,6 +576,7 @@ class QubeSatFSM:
             # unknown code, or STOP (STOP is a Comms command, not an FSM state)
             print(f"[FSM] No task list for state {new_state}, ignoring transition.")
             return
+        self._account_ledger()  # time up to now belongs to the state we are leaving
         print(
             f"[FSM] Transition: {StateID.name(self.state)} -> {StateID.name(new_state)}"
         )
@@ -813,8 +826,8 @@ class QubeSatFSM:
 
     def _push_carousel(self):
         """Queue up to CAROUSEL_PACKETS_PER_WINDOW chunks. A full queue keeps its place for next time."""
-        if self.comms is None:
-            return
+        if self.comms is None or self.state == StateID.DIGIPEATER:
+            return  # while digipeating, the airtime belongs to other stations' packets (data stays on the SD card)
         for _ in range(self.CAROUSEL_PACKETS_PER_WINDOW):
             try:
                 pkt = self._carousel_packet()
@@ -1071,7 +1084,7 @@ class QubeSatFSM:
                 self.transition(StateID.IDLE)
             # otherwise: still waiting on burn wire / SD card, stay in DEPLOY
 
-        elif self.state in (StateID.SCIENCE, StateID.COMMS):
+        elif self.state in (StateID.SCIENCE, StateID.DIGIPEATER):
             self.transition(
                 self._scheduled_state()
             )  # no-op when already in the right state
@@ -1082,15 +1095,30 @@ class QubeSatFSM:
             self.equipment_check["sd_card"] and self.equipment_check["burn_wire"]
         )
 
+    def _account_ledger(self):
+        """Move the science credit by the time since the last call, spent in the CURRENT state."""
+        now = time.monotonic()
+        dt = min(max(now - self._ledger_t, 0.0), self.LEDGER_MAX_DT_S)
+        self._ledger_t = now
+        if self.mission_time < self.SCIENCE_ONLY_S:
+            return  # the first two weeks are free: nothing earned, nothing spent
+        if self.state == StateID.DIGIPEATER:
+            earn = (1.0 - self.DIGIPEATER_SHARE) / self.DIGIPEATER_SHARE
+            self.science_credit = min(self.science_credit + dt * earn, self.SCIENCE_CREDIT_MAX_S)
+        elif self.state == StateID.SCIENCE:
+            self.science_credit = max(self.science_credit - dt, 0.0)
+
     def _scheduled_state(self):
-        """SCIENCE for the first SCIENCE_ONLY_S of mission time, then COMMS_SLOTS of COMMS and SCIENCE_SLOTS of SCIENCE, repeating."""
-        t = self.mission_time
-        if t < self.SCIENCE_ONLY_S:
+        """
+        SCIENCE for the first SCIENCE_ONLY_S of mission time. After that: stay in SCIENCE while there is credit,
+        go to DIGIPEATER when it is used up, and go back to SCIENCE once DIGIPEATER has earned SCIENCE_MIN_RUN_S.
+        """
+        if self.mission_time < self.SCIENCE_ONLY_S:
             return StateID.SCIENCE
-        slot = int((t - self.SCIENCE_ONLY_S) // self.SLOT_S) % (
-            self.COMMS_SLOTS + self.SCIENCE_SLOTS
-        )
-        return StateID.COMMS if slot < self.COMMS_SLOTS else StateID.SCIENCE
+        self._account_ledger()
+        if self.state == StateID.SCIENCE:
+            return StateID.SCIENCE if self.science_credit > 0 else StateID.DIGIPEATER
+        return StateID.SCIENCE if self.science_credit >= self.SCIENCE_MIN_RUN_S else StateID.DIGIPEATER
 
     def _send_handshake(self):
         """Tell the ground that deploy finished. Placeholder packet format."""

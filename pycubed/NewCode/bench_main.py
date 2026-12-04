@@ -22,9 +22,10 @@ DEPLOY_AFTER_S = 60
 # Comms treats fresh or corrupt NVM as STOP (radio silent, listening only). On the bench that
 # hides the beacon, so start in IDLE instead. Never do this in flight without asking the Comms owner.
 FORCE_RADIO_ON = True
-# Seconds per science/comms slot. The real value is 600; a short one shows the 7/3 cycle quickly.
+# Credit needed before science may start after day 14 (digipeating earns 0.25 s of science per second).
+# The real value is 600; a short one shows the digipeater/science switching quickly.
 # (The first 14 days of mission time are all science, so also shorten SCIENCE_ONLY_S to see it.)
-SLOT_S = None
+SCIENCE_MIN_RUN_S = None
 SCIENCE_ONLY_S = None
 # -------------------------------------------------------------------------------------------
 
@@ -52,8 +53,8 @@ def build():
         print("[BENCH] Burn wire DISABLED (BURN_REALLY = False)")
     cls = fsm_module.QubeSatFSM
     cls.DEPLOY_AFTER_IDLE_S = DEPLOY_AFTER_S
-    if SLOT_S is not None:
-        cls.SLOT_S = SLOT_S
+    if SCIENCE_MIN_RUN_S is not None:
+        cls.SCIENCE_MIN_RUN_S = SCIENCE_MIN_RUN_S
     if SCIENCE_ONLY_S is not None:
         cls.SCIENCE_ONLY_S = SCIENCE_ONLY_S
 
