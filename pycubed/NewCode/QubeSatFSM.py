@@ -680,11 +680,11 @@ class QubeSatFSM:
             | ((self.last_ground_contact is not None) << 7)
         )
         try:
-            vbatt = int(cubesat.battery_voltage * 100)
+            vbatt = int(round(cubesat.battery_voltage * 100))  # round: int(8.2 * 100) is 819 on a laptop, 820 on the board
         except Exception:
             vbatt = 0
         t = _temperature_c()
-        temp = int(t * 100) if t is not None else 0
+        temp = int(round(t * 100)) if t is not None else 0
         err = getattr(cubesat, "c_state_err", 0)
         point = (self.current_sweep_freq - self.SWEEP_START_MHZ) // self.SWEEP_STEP_MHZ
         return struct.pack(

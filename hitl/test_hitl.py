@@ -71,6 +71,44 @@ def test_compare_notices_changes():
     assert any("credit" in d for d in run.compare(sim, t))
 
 
+def test_a_run_never_touches_the_real_nvm():
+    """The flight modules get a RAM stand-in during the run; the real NVM keeps its bytes AND its identity."""
+    import world as W
+
+    link = run.LocalLink()
+    try:
+        Q, C = W.sys.modules["QubeSatFSM"], W.sys.modules["Comms"]
+        real_q, real_c = Q._nvm, C._nvm
+        for i in range(len(real_q)):
+            real_q[i] = (i * 7 + 3) & 0xFF  # recognisable bytes standing in for the board's real state
+        before = bytes(real_q)
+        run.run_harness(link, run.SCENARIOS["basic"], 5.0, "local")
+        assert Q._nvm is real_q and C._nvm is real_c, "the real NVM objects are put back"
+        assert bytes(real_q) == before, "and nothing was written to them"
+    finally:
+        link.close()
+
+
+def test_a_tick_of_timing_jitter_is_tolerated_but_not_more():
+    sim, loc = _local(run.SCENARIOS["basic"])
+    t = copy.deepcopy(loc)
+    t.snaps[1]["t"] += 5.0  # one tick late: float32 clock on the board
+    t.snaps[1]["mission_s"] += 5
+    f, row = t.rows[40]
+    parts = row.split(",")
+    parts[0] = str(float(parts[0]) + 5.0)
+    t.rows[40] = (f, ",".join(parts))
+    assert run.compare(sim, t) == []
+    t.snaps[1]["t"] += 40.0  # a clock that is far off is a real difference
+    assert any(", t:" in d for d in run.compare(sim, t))
+    t = copy.deepcopy(loc)
+    f, row = t.rows[40]
+    parts = row.split(",")
+    parts[0] = str(float(parts[0]) + 60.0)  # a row stamped a minute late
+    t.rows[40] = (f, ",".join(parts))
+    assert any("science row" in d for d in run.compare(sim, t))
+
+
 def test_a_different_clock_step_is_noticed():
     """Same scenario, different fake-clock step: the runs are NOT the same, and compare says so."""
     a = run.run_sim(run.SCENARIOS["short"], 5.0)

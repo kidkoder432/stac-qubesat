@@ -11,8 +11,10 @@ WHAT IS FAKE, so that two runs of the same scenario can be compared exactly:
   list: what the FSM "sends" is recorded, what the ground "sends" is injected), the battery and
   temperature (set by the host).
 
-WHAT IT TOUCHES: the NVM bytes (saved at setup() and put back by finish()) and the folder /sd/hitl
-(emptied at setup(), emptied again by finish()). Nothing else on the SD card is read or changed.
+WHAT IT TOUCHES: the folder /sd/hitl (emptied at setup(), emptied again by finish()). Nothing else on the
+SD card is read or changed. The NVM is NOT touched: while a run is going, the flight modules keep their
+"NVM" in an ordinary RAM bytearray instead (the same 256 bytes layout), so the real NVM, with the deploy
+flag, the mission clock and the radio state, is never read or written.
 
 Output to the host is plain lines starting with "@@" (key=value pairs): no json, no f-strings
 inside f-strings, so it runs on CircuitPython 8.2.10. It also runs on a laptop (see test_hitl.py).
@@ -237,7 +239,7 @@ def _install():
     import StateCodeGenerator
 
     # remember what was there so finish() can put it back (and a later run in the same process starts clean)
-    orig = {}
+    orig = []  # (module or class, name, value); a list, because CircuitPython modules cannot be dict keys
     for mod, name in (
         (Task, "time"),
         (QubeSatFSM, "time"),
@@ -248,8 +250,14 @@ def _install():
         (QubeSatFSM, "cubesat"),
         (Comms, "cubesat"),
     ):
-        orig[(mod, name)] = getattr(mod, name, None)
-    orig[(QubeSatFSM.QubeSatFSM, "SCIENCE_DIR")] = QubeSatFSM.QubeSatFSM.SCIENCE_DIR
+        orig.append((mod, name, getattr(mod, name, None)))
+    orig.append((QubeSatFSM.QubeSatFSM, "SCIENCE_DIR", QubeSatFSM.QubeSatFSM.SCIENCE_DIR))
+    orig.append((QubeSatFSM, "_nvm", QubeSatFSM._nvm))
+    orig.append((Comms, "_nvm", Comms._nvm))
+    # RAM stand-in for the NVM. One shared array, like the real one (both modules use the same chip).
+    ram_nvm = bytearray(len(QubeSatFSM._nvm))
+    QubeSatFSM._nvm = ram_nvm
+    Comms._nvm = ram_nvm
     _s["orig"] = orig
     Task.time = _shim
     QubeSatFSM.time = _shim
@@ -257,7 +265,7 @@ def _install():
     QubeSatFSM.BurnWire = DryBurn
     QubeSatFSM.PayloadUART = lambda *a: FakePayload()
     Comms.DualModeRadio = FakeDualRadio
-    real = orig[(QubeSatFSM, "cubesat")] if REAL_SD else None
+    real = getattr(QubeSatFSM, "cubesat", None) if REAL_SD else None
     fake = _Cubesat(real)
     QubeSatFSM.cubesat = fake
     Comms.cubesat = fake
@@ -268,9 +276,9 @@ def _install():
 def _boot(clear_nvm):
     C, Q, SC = _s["C"], _s["Q"], _s["SC"]
     if clear_nvm:
-        for nvm in (Q._nvm, C._nvm):
-            for i in range(len(nvm)):
-                nvm[i] = 0
+        nvm = Q._nvm  # the RAM stand-in, never the real chip
+        for i in range(len(nvm)):
+            nvm[i] = 0
     if clear_nvm:
         DryBurn.calls = []  # like the simulator, a reboot does not forget burns that already happened
     _s["radio"] = FakeRadio()
@@ -290,7 +298,6 @@ def setup(dt=5.0):
     gc.collect()
     C, Q, SC = _install()
     _s["C"], _s["Q"], _s["SC"] = C, Q, SC
-    _s["nvm_saved"] = [(nvm, bytes(nvm)) for nvm in _unique_nvms(C, Q)]
     _clk[0] = 0.0
     BATTERY_V[0] = 8.2
     TEMPERATURE_C[0] = 25.0
@@ -300,21 +307,11 @@ def setup(dt=5.0):
     _out("READY dt=%s mem_free=%d" % (dt, _mem()))
 
 
-def _unique_nvms(C, Q):
-    out = [Q._nvm]
-    if C._nvm is not Q._nvm:
-        out.append(C._nvm)
-    return out
-
-
 def finish():
-    """Put the NVM back as it was, empty /sd/hitl, and take the fakes out of the flight modules again."""
-    for (mod, name), value in _s.get("orig", {}).items():
+    """Empty /sd/hitl and take the fakes (and the RAM NVM) out of the flight modules again."""
+    for mod, name, value in _s.get("orig", []):
         setattr(mod, name, value)
-    _s["orig"] = {}
-    for nvm, saved in _s.get("nvm_saved", []):
-        for i in range(len(saved)):
-            nvm[i] = saved[i]
+    _s["orig"] = []
     _empty_dir()
     _out("FINISHED")
 

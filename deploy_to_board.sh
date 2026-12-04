@@ -1,19 +1,25 @@
 #!/bin/sh
-# Copy everything in pycubed/NewCode/ onto the CIRCUITPY drive, replacing files that already exist.
-# Nothing on the board is deleted. Usage: ./deploy_to_board.sh [/path/to/CIRCUITPY]
+# Compile the board files to .mpy (only the ones that changed) and copy only what differs onto the
+# CIRCUITPY drive. Nothing on the board is deleted.
+# Usage: ./deploy_to_board.sh [/path/to/CIRCUITPY]     (default /Volumes/PYCUBED)
 
-SRC="$(cd "$(dirname "$0")" && pwd)/pycubed/NewCode/"
-DEST="${1:-/Volumes/CIRCUITPY}"
+cd "$(dirname "$0")" || exit 1
+python3 tools/build_mpy.py || exit 1
+
+SRC="$(pwd)/build/board/"          # the trailing slash matters: copy the CONTENTS, not a folder called board
+DEST="${1:-/Volumes/PYCUBED}"
 
 if [ ! -d "$DEST" ]; then
     echo "CIRCUITPY is not mounted at $DEST (pass the path as an argument if it is elsewhere)." >&2
     exit 1
 fi
 
-# -t keeps timestamps; --no-perms/--no-owner/--no-group because the board is FAT.
-rsync -rtv --no-perms --no-owner --no-group \
+# -c compares checksums, so a file that was rebuilt but is byte-for-byte the same is skipped (the board
+# is FAT with 2 s timestamps, so timestamps alone are unreliable). The board reloads after every write,
+# so fewer writes also means fewer reloads.
+rsync -rc --no-perms --no-owner --no-group --itemize-changes \
     --exclude '__pycache__/' --exclude '.DS_Store' --exclude '._*' \
-    "$SRC" "$DEST/" || exit 1
+    "$SRC" "$DEST/" | grep -v '^\.d' || true
 
 sync
-echo "Copied $SRC to $DEST. The board reloads on its own after a write; eject before unplugging."
+echo "Done. Eject before unplugging (the board reloads on its own after a write)."

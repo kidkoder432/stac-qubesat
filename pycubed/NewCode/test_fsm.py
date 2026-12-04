@@ -11,6 +11,7 @@ it fails here instead of being silently swallowed by a try/except on the board.
 import contextlib
 import io
 import os
+import struct
 import sys
 import tempfile
 import time
@@ -461,6 +462,13 @@ def test_snapshot_packet_layout():
     pkt = f.telemetry_packet()
     assert len(pkt) == 19 and pkt[0] == 3 and pkt[1] == StateID.IDLE
     assert pkt[18] == 0xFF  # no ground command yet
+
+
+def test_status_battery_is_rounded_not_truncated():
+    f, cm, radio = make()
+    for v, expect in ((8.2, 820), (8.03, 803), (7.999, 800), (6.0, 600)):
+        cubesat.battery_voltage = v
+        assert struct.unpack(">H", f.telemetry_packet()[4:6])[0] == expect, v
 
 
 def test_status_packet_shows_the_last_state_the_ground_commanded():

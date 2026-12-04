@@ -20,10 +20,9 @@ that reached the SD card. It also prints the lowest free heap it saw on the boar
 2. `pip install pyserial`, plug the board in, find its port: `ls /dev/cu.usbmodem*`
 3. `python3 hitl/run.py both short --port /dev/cu.usbmodem1101` first (a few minutes), then `basic`, then `digipeater`.
 
-What it changes on the board: the NVM bytes (saved at the start, put back at the end) and the folder `/sd/hitl`
-(emptied at the start and the end). Nothing else on the SD card is touched. If a run is killed in the middle,
-the NVM is left as the test set it (deploy flag included). On a bench board that is harmless, but a reset
-and a look at `status` is a good idea.
+What it changes on the board: only the folder `/sd/hitl` (emptied at the start and the end). Nothing else on
+the SD card is touched. The real NVM is never read or written: during a run the flight modules use a RAM
+copy, so killing a run in the middle cannot leave the deploy flag or the mission clock in a wrong state.
 
 Without a board: `python3 hitl/run.py local basic` runs the same harness on the laptop against the simulator.
 `python3 hitl/test_hitl.py` tests the tooling itself, including the serial link against an emulated board.

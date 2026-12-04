@@ -19,14 +19,14 @@ Radio parameters to submit:
 Beacon packet layout (16 bytes on air):
   Byte 0      : header 0xD0 (HDR_TELEMETRY, stripped by ground station)
   Bytes 1-6   : callsign (6 ASCII chars, space-padded)
-  Byte 7      : FSM state code (0=STOP 1=IDLE 2=DEPLOY 3=SCIENCE 4=COMMS)
+  Byte 7      : FSM state code (0=STOP 1=IDLE 2=DEPLOY 3=SCIENCE 4=DIGIPEATER)
   Bytes 8-9   : battery voltage in millivolts, uint16 big-endian (0 = unknown)
   Byte 10     : temperature, uint8, value = int(temp_C) + 40 (0xFF = unknown)
   Bytes 11-14 : mission time in seconds since boot, uint32 big-endian
   Byte 15     : CRC-8/ITU over bytes 1-14 (payload only, not the header byte)
 """
 
-_STATE_NAMES = {0: "STOP", 1: "IDLE", 2: "DEPLOY", 3: "SCIENCE", 4: "COMMS"}
+_STATE_NAMES = {0: "STOP", 1: "IDLE", 2: "DEPLOY", 3: "SCIENCE", 4: "DIGIPEATER"}
 
 
 def _crc8(data):

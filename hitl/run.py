@@ -360,40 +360,76 @@ def _same(x, y):
     return x == y
 
 
-def compare(a, b):
-    """Differences between two traces, as a list of readable lines (empty = they agree)."""
+# Fields that must be identical. Everything else in a snapshot is "progress" and may differ by a little:
+# the board's clock is float32, so a task due at exactly 10.0 s can land at 9.99999 and fire one tick later.
+EXACT = ("state", "deployed", "last_cmd", "comms_state", "burns", "payload_err", "task_err", "files", "resets")
+PROGRESS_TICKS = {"t": 2, "mission_s": 2, "freq": 2, "rows": 2, "sweeps": 0, "credit": 6}  # allowed slack, in ticks (dt)
+
+
+def _tx_key(hx):
+    """What a packet MUST say, ignoring the mission-time field (which follows the timing jitter)."""
+    import protocol
+    import tinygs_decoder
+
+    pkt = bytes.fromhex(hx)
+    d = protocol.decode_downlink(pkt)
+    if d is not None:
+        pts = tuple((float(c), float(p) * 1e6) for c, p in d["points"])
+        return ("chunk", d["boot"], d["start_hz"], d["step_mhz"], d["n_points"], d["first"], pts)
+    if len(pkt) == 20 and pkt[1] == 3:  # the status packet: drop the 4 mission-time bytes and the sweep point
+        return ("status", pkt[2:9], pkt[13:16], pkt[17:])
+    info = tinygs_decoder.decode(pkt)
+    if info:
+        return ("beacon", info["state_code"], info["battery_v"], info["temperature_c"])
+    return ("other", hx)
+
+
+def compare(a, b, dt=5.0):
+    """
+    Differences between two traces (empty list = they agree). States, counters, packet contents and the
+    science values must match exactly (floats to 1e-4). Times and progress may differ by a couple of
+    ticks (see EXACT / PROGRESS_TICKS). Returns a list of readable lines.
+    """
     diffs = []
     if len(a.snaps) != len(b.snaps):
         diffs.append("number of snapshots: %s has %d, %s has %d" % (a.name, len(a.snaps), b.name, len(b.snaps)))
     for i, (x, y) in enumerate(zip(a.snaps, b.snaps)):
         for k in sorted(set(x) | set(y)):
             vx, vy = x.get(k), y.get(k)
-            if vx != vy and not (isinstance(vx, float) and isinstance(vy, float) and abs(vx - vy) < 0.06):
+            slack = PROGRESS_TICKS.get(k, 0) * dt if k not in EXACT else 0
+            if abs(float(vx) - float(vy)) > slack:
                 diffs.append("snapshot %d at t=%s, %s: %s=%s, %s=%s" % (i, x.get("t"), k, a.name, vx, b.name, vy))
-    ta, tb = _norm_tx(a), _norm_tx(b)
-    if len(ta) != len(tb):
+    ta, tb = [_tx_key(h) for _t, h in a.tx], [_tx_key(h) for _t, h in b.tx]
+    if abs(len(ta) - len(tb)) > 0:
         diffs.append("packets sent: %s %d, %s %d" % (a.name, len(ta), b.name, len(tb)))
     for i, (x, y) in enumerate(zip(ta, tb)):
         if not _same(x, y):
-            diffs.append("packet %d differs: %s=%s ... %s=%s" % (i, a.name, str(x)[:100], b.name, str(y)[:100]))
+            diffs.append("packet %d differs: %s=%s ... %s=%s" % (i, a.name, str(x)[:110], b.name, str(y)[:110]))
             if len(diffs) > 30:
                 break
     ra, rb = [(f, _row(r)) for f, r in a.rows], [(f, _row(r)) for f, r in b.rows]
-    if len(ra) != len(rb):
+    if abs(len(ra) - len(rb)) > 2:
         diffs.append("science rows: %s %d, %s %d" % (a.name, len(ra), b.name, len(rb)))
     for i, (x, y) in enumerate(zip(ra, rb)):
-        if not _same(x, y):
+        # row = (mission_s, sweep, freq, contrast, photodiode_a, boot): the time may shift, the measurement may not
+        if x[0] != y[0] or not _same(x[1][1:], y[1][1:]) or abs(x[1][0] - y[1][0]) > 3 * dt:
             diffs.append("science row %d differs: %s=%s, %s=%s" % (i, a.name, x, b.name, y))
             if len(diffs) > 40:
                 break
     return diffs
 
 
-def _norm_tx(t):
-    out = []
-    for when, hx in t.tx:
-        out.append((round(when, 1), _chunk(hx) or hx))
-    return out
+def timing_note(a, b, dt=5.0):
+    """How much timing jitter was tolerated (so it is visible, not hidden)."""
+    n = 0
+    worst = 0.0
+    for x, y in zip(a.snaps, b.snaps):
+        d = abs(x["t"] - y["t"])
+        worst = max(worst, d)
+        n += d > 0.05
+    m = sum(1 for (_, p), (_, q) in zip(a.rows, b.rows) if p.split(",")[0] != q.split(",")[0])
+    return "timing jitter tolerated: %d of %d snapshot clocks differ (worst %.1f s); %d of %d science rows have a different timestamp" % (
+        n, len(a.snaps), worst, m, min(len(a.rows), len(b.rows)))
 
 
 def report(traces, diffs=None):
@@ -440,8 +476,10 @@ def main():
             traces.append(run_harness(link, steps, args.dt, "board"))
         finally:
             link.close()
-    diffs = compare(traces[0], traces[1]) if len(traces) == 2 else None
+    diffs = compare(traces[0], traces[1], args.dt) if len(traces) == 2 else None
     report(traces, diffs)
+    if len(traces) == 2:
+        print(timing_note(traces[0], traces[1], args.dt))
     return 1 if diffs else 0
 
 
