@@ -70,6 +70,7 @@ def board_files():
         for n in sorted(names):
             if n.endswith(".py") and not (folder == BOARD_DIR and n in DESKTOP_ONLY):
                 files.append(os.path.join(folder, n))
+    files.append(os.path.join(ROOT, "hitl", "hitl_board.py"))  # the HITL harness runs on the board too
     return sorted(files)
 
 
